@@ -76,7 +76,7 @@ def test_flujo_completo_escribe_url_scope_y_json_privado(local, tmp_path, capsys
     result, out_file, url_file = run_flow(local, tmp_path, belo)
     assert result["code"] == 0
     q = result["auth"]
-    assert q["scope"] == "account:read transactions:read vaults:read offline_access"
+    assert q["scope"] == "account:read transactions:read vaults:read contacts:read deposits:read offline_access"
     assert q["code_challenge_method"] == "S256" and q["client_id"] == "cid-LOCAL" and q["resource"] == "https://b2b.belo.app"
     assert q["redirect_uri"].startswith("http://localhost:") and q["redirect_uri"].endswith("/callback")
     reg = next(b for u, b in belo.calls if u.endswith("/oauth/register"))

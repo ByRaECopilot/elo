@@ -186,7 +186,7 @@ async def test_el_borrador_aparece_como_latest_draft_hasta_que_se_firme_otro_pla
     await link_chat(c, space, LUCIA_CHAT)
     assert Presenter(c).mandate_view(space)["latest_draft"] is None
     c.clock.advance(minutes=5)
-    await send(c, LUCIA_CHAT, "mi plan nuevo")
+    await send(c, LUCIA_CHAT, "mi plan nuevo: reserva de 300 dólares")
     view = Presenter(c).mandate_view(space)["latest_draft"]
     assert view["channel"] == "telegram" and view["draft"]["rules"]["buffer_target_minor"] == 30_000
     assert view["draft"]["missing"] and view["draft"]["warnings"]

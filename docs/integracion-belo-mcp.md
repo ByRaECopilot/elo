@@ -1,8 +1,9 @@
 # Integración con belo (MCP)
 
 belo publica un servidor MCP (Model Context Protocol) con el que una aplicación puede leer una cuenta con
-permiso de la persona. Elo lo usa para mostrar tu saldo, tus movimientos y tus alcancías reales, para armar
-tu mes con datos reales y, apagada y sin probar todavía, para mover tu ahorro a una alcancía. Esta página
+permiso de la persona. Elo lo usa para mostrar tu saldo, tus movimientos, tus alcancías y lo que rinden, para
+mostrar tus contactos y tus direcciones de depósito, para armar tu mes con datos reales y, apagada y sin probar
+todavía, para mover tu ahorro a una alcancía. Esta página
 cuenta qué hace, qué no hace y por qué está pensado así.
 
 ## Resumen honesto
@@ -10,6 +11,7 @@ cuenta qué hace, qué no hace y por qué está pensado así.
 | Tema | Estado |
 |---|---|
 | Lectura real de saldo, movimientos y alcancías | Funciona y está verificada con una cuenta real |
+| Las 8 herramientas de lectura | Construidas y probadas con el MCP simulado. Contactos y direcciones de depósito piden permisos nuevos: un vínculo anterior debe **reconectarse** (ver abajo). Las 5 nuevas aún no se probaron contra belo real |
 | «Tu mes con tu belo real» | Construido. En cuentas `owner` con belo vinculado, tus cobros y gastos reales alimentan el corte y «Tu mes». El corte corre en **modo propuesta**: no mueve dinero |
 | Conexión desde el navegador (OAuth) | Construida; espera a que belo habilite el dominio del sitio en su lista de redirecciones |
 | Vínculo por operador | Funciona hoy: un script en la máquina del operador completa el OAuth con un cliente en loopback |
@@ -32,19 +34,50 @@ cuenta qué hace, qué no hace y por qué está pensado así.
 Para leer, Elo pide exactamente estos permisos:
 
 ```
-account:read transactions:read vaults:read offline_access
+account:read transactions:read vaults:read contacts:read deposits:read offline_access
 ```
 
 `offline_access` permite renovar el acceso sin pedirte que vuelvas a autorizar. Con esos permisos, el
-servidor de belo solo expone herramientas de lectura. De ellas, Elo llama únicamente a tres, y la lista de
-lectura está cerrada en el código (`READ_TOOLS` en `backend/apoyo/belo/mcp_link.py`); el lector rechaza
-cualquier otra aunque alguien la pidiera:
+servidor de belo solo expone herramientas de lectura, y Elo usa las **8 de 8**. La lista está cerrada en el
+código (`READ_TOOLS` en `backend/apoyo/belo/mcp_link.py`); el lector rechaza cualquier otra aunque alguien la
+pidiera:
 
-| Herramienta | Para qué |
-|---|---|
-| `belo_get_balances` | Saldo disponible por moneda |
-| `belo_list_transactions` | Historial de movimientos (Elo pide los últimos 10 para la tarjeta «Tu belo») |
-| `belo_list_vaults` | Alcancías y su rendimiento |
+| Herramienta | Permiso | Para qué la usa Elo |
+|---|---|---|
+| `belo_get_balances` | `account:read` | Saldo disponible por moneda (tarjeta «Tu belo» y saldo del corte) |
+| `belo_list_transactions` | `transactions:read` | Historial: últimos 10 de la tarjeta «Tu belo» y los cobros y gastos reales que alimentan el corte |
+| `belo_get_transaction` | `transactions:read` | Detalle y estado actual (`pending`, `success`, `failed`) de un cobro real, al abrirlo en Actividad |
+| `belo_list_vaults` | `vaults:read` | Alcancías, su saldo y su tasa; también da los ids para el detalle |
+| `belo_get_vault` | `vaults:read` | Rendimiento real de cada alcancía (hoy, mes y total) en el Panel y en «Tu mes» |
+| `belo_list_contacts` | `contacts:read` | «Elegir de mis contactos de belo» al registrar una persona: hasta 30, con búsqueda |
+| `belo_get_contact` | `contacts:read` | El contacto elegido con sus cuentas completas, solo para rellenar «Dónde recibe» y la cuenta |
+| `belo_get_deposit_addresses` | `deposits:read` | La sección «Cobra en belo» del Panel: dirección de depósito USDT y USDC, una por red |
+
+Detalles de cada una:
+
+- **Rendimiento real.** Con belo vinculado, el bloque «Rendimiento de este mes» deja de ser simulado: lleva
+  la etiqueta «Datos reales de belo», suma lo ganado en el mes por las alcancías en dólares (USD, USDT,
+  USDC) y lista cada alcancía con su tasa y lo ganado hoy y en total. Sin alcancías, lo dice. La demo de Lucía
+  sigue con su rendimiento simulado y no llama a belo.
+- **Contactos.** La lista muestra solo el nombre y el tipo de cuenta enmascarado (últimas 4 posiciones). El
+  número completo solo viaja al elegir a esa persona, para rellenar el formulario, con `Cache-Control:
+  no-store`, y no se escribe en los logs. La palabra secreta y la confirmación de la persona nueva no cambian:
+  elegir un contacto no registra nada.
+- **Direcciones de depósito.** Se muestran con la red indicada, un botón para copiar y el aviso «envía solo
+  por esta red».
+- **Detalle de un movimiento.** El estado se lee de belo cada vez que se abre (con la caché de 60 segundos de
+  todo lo demás). La conciliación de la fase 2 usa su propio lector aislado (`apoyo.belo_write`, que ninguna
+  ruta de lectura puede importar); la lectura de Actividad usa el lector de solo lectura y no duplica nada de
+  la lógica de escritura.
+
+### Reconectar para los permisos nuevos
+
+Un vínculo hecho antes de pedir `contacts:read` y `deposits:read` sigue funcionando para todo lo anterior,
+pero no para contactos ni direcciones de depósito. Elo guarda los permisos con que se obtuvo el vínculo: si
+falta alguno, la API responde `{"status": "missing_permission"}` **sin llamar a belo** y la pantalla dice
+«Reconecta belo para ver tus contactos» (o tus direcciones de depósito). Si belo mismo responde que falta el
+permiso, pasa lo mismo. Para reconectar: botón «Reconectar belo» (cuando el sitio esté habilitado) o repetir
+`deploy/belo-link-local.py`, que ya pide los permisos nuevos.
 
 Cosas que conviene saber de las respuestas:
 
@@ -71,7 +104,8 @@ movimientos reales suyos (así, un vínculo que se pierde no la devuelve al simu
 - **Todo está rotulado.** «Tu mes» marca las líneas como «(propuesta)» y la API lo dice con
   `data_source: "belo_real"` y `proposal_mode: true` (ver [api.md](api.md)). La demo y las cuentas sin belo
   siguen en `data_source: "simulated"`.
-- **Sin rendimiento inventado.** Con datos reales no se muestra el rendimiento del simulador.
+- **Sin rendimiento inventado.** Con datos reales no se muestra el rendimiento del simulador: se muestra el
+  real de tus alcancías (`belo_get_vault`), rotulado «Datos reales de belo».
 
 El estado de cada propuesta vive en `belo_link.sqlite`, junto al vínculo, y no en el registro principal
 (ver [datos.md](datos.md)).
@@ -211,7 +245,10 @@ sequenceDiagram
 
 Mientras un movimiento sigue abierto, Elo lo sondea con espera creciente: cada 10 segundos los primeros 10
 minutos, cada minuto hasta la hora y cada 10 minutos hasta las 24 horas. Pasado ese plazo solo lo resuelve
-un operador.
+un operador. El sondeo lo hace el **scheduler** del servidor en cada vuelta (cada `SCHEDULER_INTERVAL_SECONDS`,
+15 por defecto, que es entonces la espera mínima real), aunque nadie tenga la web abierta; abrir el
+movimiento en la web también sondea, con la misma espera. Cada llamada a belo respeta la espera de su
+etapa, así que varias vueltas seguidas no la multiplican.
 
 La persona ve cuatro estados: **pendiente**, **confirmado**, **fallido** y **en revisión** (belo no
 confirmó ni rechazó). Los estados internos están en [api.md](api.md).

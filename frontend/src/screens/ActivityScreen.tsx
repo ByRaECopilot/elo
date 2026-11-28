@@ -14,6 +14,7 @@ import { BUFFER_KEY, useStore } from "../store/AppStore";
 import { ApprovalCard } from "./activity/ApprovalCard";
 import { CutHeader } from "./activity/IncomeHeader";
 import { BufferRow, MovementRow } from "./activity/MovementRow";
+import { BeloTxSheet } from "./activity/BeloTxSheet";
 import { DetailSheet, ReceiptSheet } from "./activity/Sheets";
 
 type Row = { key: string; intent: Intent | null };
@@ -44,6 +45,7 @@ export function ActivityScreen() {
   const reduced = useReducedMotion();
   const [detail, setDetail] = useState<Intent | null>(null);
   const [receipt, setReceipt] = useState<Intent | null>(null);
+  const [txRef, setTxRef] = useState<string | null>(null);
   const [cardVisible, setCardVisible] = useState(true);
   const endRef = useRef<HTMLDivElement>(null);
   const lastTouch = useRef(0);
@@ -160,7 +162,7 @@ export function ActivityScreen() {
         />
       )}
 
-      {plan && <CutHeader cut={plan} fresh={cutFresh} shown={shown} bufferShown={bufferShown} />}
+      {plan && <CutHeader cut={plan} fresh={cutFresh} shown={shown} bufferShown={bufferShown} onCollection={(c) => setTxRef(c.belo_ref ?? null)} />}
 
       <VaultMoveCard />
 
@@ -213,6 +215,7 @@ export function ActivityScreen() {
 
       <DetailSheet intent={detail} onClose={() => setDetail(null)} />
       <ReceiptSheet intent={receipt} onClose={() => setReceipt(null)} />
+      <BeloTxSheet txRef={txRef} onClose={() => setTxRef(null)} />
     </Screen>
   );
 }

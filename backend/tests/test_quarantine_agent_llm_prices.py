@@ -59,7 +59,7 @@ def test_el_borrador_solo_envia_el_texto_de_la_persona(settings, clock, prices):
     with TestClient(app, base_url=ORIGIN) as client:
         api = Api(client)
         api.login()
-        r = api.post("/mandate/draft", {"text": "pago mi alquiler de S/ 1800 y apoyo a mi mamá hasta 15 %"})
+        r = api.post("/mandate/draft", {"text": "pago mi alquiler de S/ 1800 y apoyo a mi mamá hasta 15 %, ahorro 30 %"})
     assert r.status_code == 200
     body = r.json()
     assert body["rules"]["obligations"] == [{"key": "alquiler", "label": "Alquiler", "pay_amount_minor": 180_000,

@@ -26,6 +26,8 @@ from apoyo.domain.expenses import (
 )
 from apoyo.llm import LLMClient
 
+from .untrusted import wrap_untrusted
+
 Intent = Literal["expense", "plan", "other"]
 
 
@@ -90,12 +92,12 @@ def _from_model(out: ClassifyModel, text: str) -> ExpenseClaim | None:
 
 
 async def classify_message(llm: LLMClient, text: str, space_id: str | None = None) -> Classification:
-    res = await llm.complete_json(purpose="classify_message", space_id=space_id, system=_SYSTEM,
-                                  user=f"<mensaje_de_la_persona>\n{text}\n</mensaje_de_la_persona>",
+    cleaned, block = wrap_untrusted("mensaje_de_la_persona", text)
+    res = await llm.complete_json(purpose="classify_message", space_id=space_id, system=_SYSTEM, user=block,
                                   schema=ClassifyModel, timeout_s=8.0)
     if res.ok and res.value is not None:
         if res.value.intent == "expense":
-            draft = _from_model(res.value, text)
+            draft = _from_model(res.value, cleaned)
             if draft is not None:
                 return Classification("expense", draft, "llm")
         else:
@@ -123,9 +125,9 @@ _CATEGORIZE_SYSTEM = (
 
 async def categorize_expense(llm: LLMClient, merchant: str, space_id: str | None = None) -> str | None:
     """Categoría para un comercio que las reglas no reconocen; None si el modelo falla o no sabe (other)."""
+    _, block = wrap_untrusted("comercio", merchant, limit=120)
     res = await llm.complete_json(purpose="categorize_expense", space_id=space_id, system=_CATEGORIZE_SYSTEM,
-                                  user=f"<comercio>\n{merchant[:120]}\n</comercio>", schema=_CategoryOut,
-                                  timeout_s=8.0)
+                                  user=block, schema=_CategoryOut, timeout_s=8.0)
     if not res.ok or res.value is None or res.value.category == "other":
         return None
     return res.value.category

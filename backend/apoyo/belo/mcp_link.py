@@ -15,6 +15,7 @@ import base64
 import hashlib
 import json
 import logging
+import re
 import secrets
 import sqlite3
 from collections.abc import Callable
@@ -36,7 +37,7 @@ log = logging.getLogger("apoyo.belo_link")
 
 MCP_URL = "https://b2b.belo.app/mcp"
 RESOURCE_METADATA_URL = "https://b2b.belo.app/.well-known/oauth-protected-resource"
-SCOPE = "account:read transactions:read vaults:read offline_access"
+SCOPE = "account:read transactions:read vaults:read contacts:read deposits:read offline_access"
 CLIENT_NAME = "Elo"
 PENDING_TTL = timedelta(minutes=10)
 REFRESH_MARGIN = timedelta(seconds=60)
@@ -45,7 +46,17 @@ READ_TIMEOUT_S = 25.0
 TX_PAGE_SIZE = 100
 TX_PAGES_PER_SESSION = 3         # páginas pedidas juntas, en una sola sesión MCP
 TX_MAX_PAGES = 12                # tope duro (1.200 movimientos): más allá se avisa en el log y se sigue con lo leído
-READ_TOOLS = {"balances": "belo_get_balances", "transactions": "belo_list_transactions", "vaults": "belo_list_vaults"}
+READ_TOOLS = {
+    "balances": "belo_get_balances", "transactions": "belo_list_transactions", "transaction": "belo_get_transaction",
+    "vaults": "belo_list_vaults", "vault": "belo_get_vault", "contacts": "belo_list_contacts",
+    "contact": "belo_get_contact", "deposit_addresses": "belo_get_deposit_addresses",
+}
+# Permiso que pide cada herramienta que no es de las tres primeras (las que ya tenía todo vínculo).
+TOOL_SCOPES = {"vault": "vaults:read", "contacts": "contacts:read", "contact": "contacts:read",
+               "deposit_addresses": "deposits:read", "transaction": "transactions:read"}
+DEPOSIT_CURRENCIES = ("USDT", "USDC")
+_DENIED_RE = re.compile(r"permission|scope|forbidden|unauthori[sz]ed|insufficient|access denied|unknown tool|no such tool"
+                        r"|invalid tool|tool.{0,30}not (?:found|available)", re.IGNORECASE)
 
 
 class BeloLinkError(Exception):
@@ -54,6 +65,14 @@ class BeloLinkError(Exception):
 
 class SiteNotEnabled(BeloLinkError):
     """belo rechazó el registro por `invalid_redirect_uri`: todavía no habilita el host de este sitio. Reintentar no sirve."""
+
+
+class PermissionMissing(BeloLinkError):
+    """El vínculo no tiene el permiso que pide la herramienta (se vinculó antes de pedirlo): hay que reconectar."""
+
+    def __init__(self, scope: str) -> None:
+        super().__init__(f"falta el permiso {scope}")
+        self.scope = scope
 
 
 class ReauthRequired(BeloLinkError):
@@ -263,14 +282,16 @@ class BeloOAuth:
             "client_id": cid, "code_verifier": verifier, "resource": ep.resource})
         return {**tokens, "client_id": cid, "redirect_uri": redirect_uri}
 
-    async def refresh(self, client_id: str, refresh_token: str) -> dict:
-        """Renueva con el cliente con que se obtuvo el vínculo (no con el registrado para esta instancia)."""
+    async def refresh(self, client_id: str, refresh_token: str, scope: str | None = None) -> dict:
+        """Renueva con el cliente con que se obtuvo el vínculo (no con el registrado para esta instancia). Si belo no
+        repite los permisos en la respuesta, el vínculo conserva los que ya tenía (`scope`)."""
         ep = await self.endpoints()
         return await self._token_request(ep, {
             "grant_type": "refresh_token", "refresh_token": refresh_token,
-            "client_id": client_id, "resource": ep.resource}, keep_refresh=refresh_token)
+            "client_id": client_id, "resource": ep.resource}, keep_refresh=refresh_token, default_scope=scope or SCOPE)
 
-    async def _token_request(self, ep: Endpoints, form: dict, keep_refresh: str | None = None) -> dict:
+    async def _token_request(self, ep: Endpoints, form: dict, keep_refresh: str | None = None,
+                             default_scope: str = SCOPE) -> dict:
         async with self._http() as http:
             r = await http.post(ep.token, data=form, headers={"Accept": "application/json"})
         if r.status_code >= 400:
@@ -279,7 +300,9 @@ class BeloOAuth:
                 err = str(r.json().get("error", ""))
             except ValueError:
                 pass
-            if form["grant_type"] == "refresh_token" and (err == "invalid_grant" or r.status_code in (400, 401)):
+            # Solo `invalid_grant` dice que el refresh_token ya no sirve. Cualquier otro 4xx o 5xx puede ser un fallo
+            # pasajero de belo: se conserva el vínculo y se vuelve a intentar en la próxima lectura.
+            if form["grant_type"] == "refresh_token" and err == "invalid_grant":
                 raise ReauthRequired("refresh_token rechazado")
             raise BeloLinkError(f"token endpoint: HTTP {r.status_code} {err[:40]}")
         data = r.json()
@@ -292,7 +315,7 @@ class BeloOAuth:
             expires_in = 3600
         return {"access_token": access, "refresh_token": data.get("refresh_token") or keep_refresh,
                 "expires_at": iso(self._clock() + timedelta(seconds=max(expires_in, 60))),
-                "scope": str(data.get("scope") or SCOPE)}
+                "scope": str(data.get("scope") or default_scope)}
 
 
 def pkce_pair() -> tuple[str, str]:
@@ -303,7 +326,15 @@ def pkce_pair() -> tuple[str, str]:
 
 # ---------------------------------------------------------------------------------------------------- lectura MCP
 class ToolFailure:
-    """Una herramienta devolvió error: la sección queda vacía, el resto se muestra."""
+    """Una herramienta devolvió error: la sección queda vacía, el resto se muestra. `denied`: el error dice que falta
+    un permiso (o que la herramienta no está disponible para este vínculo)."""
+
+    def __init__(self, denied: bool = False) -> None:
+        self.denied = denied
+
+
+def _looks_denied(text: str) -> bool:
+    return bool(_DENIED_RE.search(text[:500]))
 
 
 class McpReader(Protocol):
@@ -334,8 +365,8 @@ class SdkMcpReader:
                         for name, args in calls:
                             try:
                                 out.append(_decode(await session.call_tool(name, args)))
-                            except Exception:  # noqa: BLE001 — una sección que falla no tumba las demás
-                                out.append(ToolFailure())
+                            except Exception as exc:  # noqa: BLE001 — una sección que falla no tumba las demás
+                                out.append(ToolFailure(denied=_looks_denied(str(exc))))
         return out
 
 
@@ -351,7 +382,8 @@ def _shape(payload: Any) -> str:
 def _decode(result: Any) -> Any:
     """Contenido de la herramienta -> JSON. Los números con decimales se leen como Decimal, nunca como float."""
     if getattr(result, "is_error", False):
-        return ToolFailure()
+        texts = [t for t in (getattr(b, "text", None) for b in getattr(result, "content", None) or []) if isinstance(t, str)]
+        return ToolFailure(denied=any(_looks_denied(t) for t in texts))
     for block in getattr(result, "content", None) or []:
         text = getattr(block, "text", None)
         if isinstance(text, str):
@@ -409,7 +441,7 @@ class BeloLink:
                 redirect_uri = tokens.get("redirect_uri") or self.redirect_uri
                 client_id = tokens.get("client_id") or await self.oauth.client_id(redirect_uri)
                 try:
-                    fresh = await self.oauth.refresh(client_id, tokens["refresh_token"])
+                    fresh = await self.oauth.refresh(client_id, tokens["refresh_token"], tokens.get("scope"))
                 except ReauthRequired:
                     self.store.delete_link(space_id)
                     raise
@@ -483,3 +515,90 @@ class BeloLink:
             page = numbers[-1] + 1
         log.warning("belo_movements_truncated pages=%d", TX_MAX_PAGES)
         return out
+
+    # ------------------------------------------------------------------ lectura ampliada (solo lectura, por permiso)
+    def granted_scopes(self, space_id: str) -> set[str] | None:
+        """Permisos con que se obtuvo el vínculo; None si no se guardaron (entonces se intenta y se ve qué responde)."""
+        tokens = self.store.tokens(space_id)
+        text = str((tokens or {}).get("scope") or "").strip()
+        return set(text.split()) if text else None
+
+    def _require(self, space_id: str, tool: str) -> None:
+        """Sin el permiso en el vínculo ni siquiera se llama: es la respuesta cierta y no gasta una sesión MCP."""
+        needed = TOOL_SCOPES[tool]
+        granted = self.granted_scopes(space_id)
+        if granted is not None and needed not in granted:
+            raise PermissionMissing(needed)
+
+    @staticmethod
+    def _result(res: Any, tool: str) -> Any:
+        if isinstance(res, ToolFailure):
+            if res.denied:
+                raise PermissionMissing(TOOL_SCOPES[tool])
+            raise BeloLinkError(f"{READ_TOOLS[tool]} falló")
+        return res
+
+    async def vault_yields(self, space_id: str) -> dict:
+        """Cada alcancía con lo que ya ganó (hoy, mes y total). Lanza `PermissionMissing` o `BeloLinkError`."""
+        self._require(space_id, "vault")
+        (listing,) = await self._read(space_id, [(READ_TOOLS["vaults"], {})])
+        if isinstance(listing, ToolFailure):
+            raise BeloLinkError("belo_list_vaults falló")
+        base, ids = norm.vaults(listing), norm.vault_ids(listing)
+        picked = [(b, i) for b, i in zip(base, ids) if i][:norm.MAX_VAULT_DETAILS]
+        details = await self._read(space_id, [(READ_TOOLS["vault"], {"vaultId": i}) for _, i in picked]) if picked else []
+        out, partial = [], len(base) > len(picked)
+        for (b, _), res in zip(picked, details):
+            d = None if isinstance(res, ToolFailure) else norm.vault_detail(res)
+            if isinstance(res, ToolFailure) and res.denied:
+                raise PermissionMissing(TOOL_SCOPES["vault"])
+            if d is None or d["earned"] is None:
+                partial = True
+                out.append({**b, "earned": None})
+            else:
+                out.append({"name": b["name"], "balance": d["balance"] or b["balance"],
+                            "currency": d["currency"] or b["currency"], "rate": d["rate"] or b["rate"],
+                            "earned": d["earned"]})
+        return {"vaults": out, "partial": partial}
+
+    async def contacts(self, space_id: str, search: str = "") -> list[dict]:
+        """Libreta de contactos (hasta 30), con las cuentas enmascaradas."""
+        self._require(space_id, "contacts")
+        args = {"search": search} if search else {}
+        (res,) = await self._read(space_id, [(READ_TOOLS["contacts"], args)])
+        return norm.contacts(self._result(res, "contacts"))
+
+    async def contact(self, space_id: str, contact_id: str) -> dict:
+        """Un contacto con sus cuentas completas, para rellenar el formulario de una persona nueva."""
+        self._require(space_id, "contact")
+        (res,) = await self._read(space_id, [(READ_TOOLS["contact"], {"contactId": contact_id})])
+        found = norm.contact(self._result(res, "contact"))
+        if found is None:
+            raise BeloLinkError("belo_get_contact devolvió una forma desconocida")
+        return found
+
+    async def deposit_addresses(self, space_id: str) -> list[dict]:
+        """Direcciones de depósito en USDT y USDC, una por moneda y red."""
+        self._require(space_id, "deposit_addresses")
+        results = await self._read(space_id, [(READ_TOOLS["deposit_addresses"], {"currency": c}) for c in DEPOSIT_CURRENCIES])
+        out: list[dict] = []
+        failed = 0
+        for currency, res in zip(DEPOSIT_CURRENCIES, results):
+            if isinstance(res, ToolFailure):
+                if res.denied:
+                    raise PermissionMissing(TOOL_SCOPES["deposit_addresses"])
+                failed += 1
+                continue
+            out += norm.deposit_addresses(res, currency)
+        if failed == len(DEPOSIT_CURRENCIES):
+            raise BeloLinkError("belo_get_deposit_addresses falló")
+        return out
+
+    async def transaction(self, space_id: str, transaction_id: str) -> dict:
+        """Un movimiento y su estado actual (cada lectura trae el último)."""
+        self._require(space_id, "transaction")
+        (res,) = await self._read(space_id, [(READ_TOOLS["transaction"], {"transactionId": transaction_id})])
+        found = norm.transaction_detail(self._result(res, "transaction"))
+        if found is None:
+            raise BeloLinkError("belo_get_transaction devolvió una forma desconocida")
+        return found

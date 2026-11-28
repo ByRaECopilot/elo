@@ -7,6 +7,7 @@ import { ErrorState, Notice, Skeleton } from "../components/feedback";
 import { MonthSimple, YieldBlock } from "../components/MonthSimple";
 import { DemoGuide } from "../components/Narrator";
 import { BeloCard } from "../components/BeloCard";
+import { CobraEnBelo } from "../components/CobraEnBelo";
 import { TelegramCard } from "../components/TelegramCard";
 import { PageHeader, Screen } from "../components/Shell";
 import { fmtCountdown } from "../lib/format";
@@ -257,6 +258,7 @@ export function PanelScreen() {
           <GoalCard app={app} />
           <TelegramCard />
           <BeloCard />
+          <CobraEnBelo />
         </div>
         <div className="space-y-4 lg:col-span-7 lg:col-start-1">
           <section aria-label="Tu mes, en simple" className={card}>

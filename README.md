@@ -73,10 +73,17 @@ depende del modelo.
 Lo que funciona hoy y lo que no, sin adornos:
 
 - **Lectura real.** Elo se conecta por OAuth (PKCE y registro dinámico de cliente) al MCP de belo en
-  `https://b2b.belo.app/mcp`: saldos (`belo_get_balances`), movimientos (`belo_list_transactions`) y
-  alcancías (`belo_list_vaults`). La lista de herramientas de lectura está cerrada en el código. La lectura
-  real se verificó en producción el 28 de noviembre a las 09:31 con la cuenta del autor; se ve en la
-  tarjeta «Tu belo» del Panel, solo para cuentas propias (no en la demo).
+  `https://b2b.belo.app/mcp` y usa las **8 herramientas de lectura**: saldos, movimientos, detalle de un
+  movimiento, alcancías, rendimiento de cada alcancía, contactos, detalle de un contacto y direcciones de
+  depósito. La lista está cerrada en el código y todo es solo lectura (ver la
+  [tabla herramienta por herramienta](docs/integracion-belo-mcp.md#scopes-y-herramientas-de-lectura)). La
+  lectura de saldo, movimientos y alcancías se verificó en producción el 28 de noviembre a las 09:31 con la
+  cuenta del autor; las cinco herramientas nuevas están probadas con el MCP simulado y piden permisos nuevos
+  (`contacts:read`, `deposits:read`): un vínculo anterior debe **reconectarse**. Se ve en el Panel («Tu belo»,
+  «Cobra en belo», rendimiento real), al registrar una persona («Elegir de mis contactos de belo») y en
+  Actividad, solo para cuentas propias (no en la demo).
+- **Feedback para belo sobre el MCP.** Lo que funcionó y lo que más nos frenó al integrarlo, con evidencia:
+  [Feedback para belo sobre el MCP](docs/feedback-mcp-belo.md).
 - **«Tu mes con tu belo real» (modo propuesta).** En una cuenta propia con belo vinculado, tus cobros y
   gastos reales alimentan el corte y «Tu mes». El corte reparte sobre esos datos, pero **no mueve dinero**:
   cada línea queda como *propuesta* (vale hasta que termina el mes) y las pantallas lo rotulan así. La

@@ -34,7 +34,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 import httpx
 
 RESOURCE_METADATA_URL = "https://b2b.belo.app/.well-known/oauth-protected-resource"
-SCOPE = "account:read transactions:read vaults:read offline_access"
+SCOPE = "account:read transactions:read vaults:read contacts:read deposits:read offline_access"
 CLIENT_NAME = "Elo"
 HOST_ENV = "ELO_SSH_HOST"
 REMOTE = "cd /opt/elo && docker compose exec -T backend python -m apoyo.belo.operator import --space-id {space_id}"

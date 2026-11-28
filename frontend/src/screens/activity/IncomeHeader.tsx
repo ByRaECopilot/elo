@@ -1,6 +1,7 @@
 import { Clock } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { CutRun, Intent } from "../../api/types";
+import type { CollectionView, CutRun, Intent } from "../../api/types";
+import { Button } from "../../components/Button";
 import { fmtMinor } from "../../lib/format";
 import { useReducedMotion } from "../../lib/useReducedMotion";
 
@@ -81,11 +82,14 @@ export function CutHeader({
   fresh,
   shown,
   bufferShown,
+  onCollection,
 }: {
   cut: CutRun;
   fresh: boolean;
   shown: Intent[];
   bufferShown: boolean;
+  /** Abre el detalle del cobro en belo; solo se ofrece a los cobros reales (con `belo_ref`). */
+  onCollection?: (c: CollectionView) => void;
 }) {
   const counting = useCountUp(cut.base.amount_minor, fresh);
   const demo = cut.trigger === "demo";
@@ -95,6 +99,23 @@ export function CutHeader({
       <div className="t-small font-semibold text-muted">Corte del {cut.scheduled_local}</div>
       <div className="t-amount-xl money">{counting === null ? cut.base.display : fmtMinor(counting, cut.base.currency)}</div>
       <p className="t-small text-muted">{payers ? `Cobros: ${payers}` : "Lo cobrado en el período"}</p>
+      {onCollection && cut.collections.some((c) => c.belo_ref) && (
+        <ul className="mt-2 divide-y divide-border" aria-label="Cobros de este corte">
+          {cut.collections
+            .filter((c) => c.belo_ref)
+            .map((c) => (
+              <li key={c.movement_id} className="flex items-center justify-between gap-3 py-1">
+                <span className="min-w-0 t-small">
+                  <span className="block truncate font-medium">{c.payer_label ?? "Cobro"}</span>
+                  <span className="money block text-muted">{c.amount.display}</span>
+                </span>
+                <Button compact variant="ghost" onClick={() => onCollection(c)}>
+                  Ver detalle
+                </Button>
+              </li>
+            ))}
+        </ul>
+      )}
       <p className="mt-2 t-small">{cut.explanation}</p>
       <p className="mt-2 flex items-start gap-1.5 t-caption text-muted">
         <Clock size={14} className="mt-px shrink-0" aria-hidden />

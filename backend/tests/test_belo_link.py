@@ -172,7 +172,7 @@ def test_connect_arma_la_url_con_pkce_s256_scopes_de_lectura_y_resource(web, oau
     q = {k: v[0] for k, v in parse_qs(u.query).items()}
     assert f"{u.scheme}://{u.netloc}{u.path}" == "https://bifrost.belo.app/oauth/authorize"
     assert q["response_type"] == "code" and q["client_id"] == "cid-1" and q["code_challenge_method"] == "S256"
-    assert q["scope"] == "account:read transactions:read vaults:read offline_access"
+    assert q["scope"] == "account:read transactions:read vaults:read contacts:read deposits:read offline_access"
     assert q["resource"] == "https://b2b.belo.app"
     assert q["redirect_uri"] == f"{ORIGIN}/api/v1/belo/callback"
     assert len(q["state"]) >= 32 and len(q["code_challenge"]) >= 43

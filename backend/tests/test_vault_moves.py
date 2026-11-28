@@ -697,3 +697,48 @@ def test_el_registro_es_append_only_y_estricto(tmp_path):
     assert "write_link" not in APPEND_ONLY_TABLES                   # el único mutable: se borra al desconectar
     with pytest.raises(sqlite3.IntegrityError):                     # STRICT + CHECK de moneda
         raw.execute("INSERT INTO pinned_vaults VALUES('i','s','v','BTC','L','x','2026')")
+
+
+# ============================================================================================ sondeo sin que nadie mire la web
+async def test_el_sondeo_corre_solo_sin_que_nadie_consulte_la_web(tmp_path, clock):
+    env = make_env(tmp_path, clock, variant="none")
+    view = await approve(env, await propose_pinned(env))
+    assert view.status == "settling" and env.writer.status_calls == 0
+    env.writer.status = "success"
+    assert await env.service.poll_open() == 1                         # el scheduler lo llama; nadie abrió GET /vault-moves/{id}
+    assert env.writer.status_calls == 1
+    assert (await env.service.get(SPACE, view.id)).status == "reconciled"     # y cerró y concilió con lo que belo informó
+
+
+async def test_el_sondeo_de_fondo_respeta_la_espera_y_el_tope_de_24_h(tmp_path, clock):
+    env = make_env(tmp_path, clock, variant="none")
+    await approve(env, await propose_pinned(env))
+    for _ in range(5):
+        await env.service.poll_open()
+    assert env.writer.status_calls == 1                                # varias vueltas del scheduler: una sola llamada a belo
+    clock.advance(seconds=11)
+    await env.service.poll_open()
+    assert env.writer.status_calls == 2
+    clock.advance(hours=25)                                            # pasadas 24 h solo lo resuelve el operador
+    await env.service.poll_open()
+    assert env.writer.status_calls == 2
+
+
+async def test_el_sondeo_de_fondo_no_hace_nada_apagado_o_sin_movimientos(tmp_path, clock):
+    env = make_env(tmp_path, clock, variant="none")
+    assert await env.service.poll_open() == 0 and env.writer.status_calls == 0
+    await approve(env, await propose_pinned(env))
+    env.service.cfg = replace(env.service.cfg, enabled=False)
+    assert await env.service.poll_open() == 0 and env.writer.status_calls == 0
+
+
+async def test_un_fallo_al_sondear_no_se_propaga_ni_cambia_el_estado(tmp_path, clock):
+    env = make_env(tmp_path, clock, variant="none")
+    view = await approve(env, await propose_pinned(env))
+
+    async def boom(operation_ref):
+        raise ConnectionError("belo caído")
+
+    env.writer.get_status = boom
+    assert await env.service.poll_open() == 1
+    assert (await env.service.get(SPACE, view.id)).status == "settling"

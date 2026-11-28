@@ -10,6 +10,7 @@ import { useToast } from "../components/Toast";
 import { fmtMinor, majorToMinor } from "../lib/format";
 import { useRouter } from "../router";
 import { useStore } from "../store/AppStore";
+import { THRESHOLD_UNSET, THRESHOLD_ZERO, supportTitle, thresholdState } from "./tell/draftText";
 import { EditSheet, type Field } from "./tell/EditSheet";
 import { RegisterSheet, type RegisterKind } from "./tell/Register";
 import {
@@ -294,7 +295,7 @@ export function TellPlanScreen() {
       const fields: Field[] = [
         {
           name: "beneficiary_id",
-          label: "Persona registrada",
+          label: row?.hint_name && !row.beneficiary_id ? `Persona registrada (escribiste «${row.hint_name}»)` : "Persona registrada",
           kind: "select",
           options: beneficiaries.map((b) => ({ value: b.id, label: `${b.display_name} (${b.relationship})` })),
           validate: required("Elige a alguien que ya hayas registrado."),
@@ -511,11 +512,11 @@ export function TellPlanScreen() {
                 return (
                   <RuleRow
                     key={s.id}
-                    main={`${who?.display_name ?? "Beneficiario"} · ${s.purpose || "sin propósito"}`}
+                    main={supportTitle(who?.display_name, s.hint_name, s.purpose)}
                     detail={money(s.amount, s.currency)}
                     suggested={suggested.has(s.id)}
-                    editLabel={`Editar ${who?.display_name ?? "apoyo"}`}
-                    removeLabel={`Quitar ${who?.display_name ?? "apoyo"}`}
+                    editLabel={`Editar ${who?.display_name ?? s.hint_name ?? "apoyo"}`}
+                    removeLabel={`Quitar ${who?.display_name ?? s.hint_name ?? "apoyo"}`}
                     onEdit={() => edit({ type: "sup", id: s.id })}
                     onRemove={() => patch((f) => ({ ...f, support: f.support.filter((x) => x.id !== s.id) }))}
                   />
@@ -559,7 +560,13 @@ export function TellPlanScreen() {
 
             <Group title="OK">
               <RuleRow
-                main={isPositive(form.threshold) ? `Pedir OK sobre ${money(form.threshold, "USD")}` : "Umbral: sin definir"}
+                main={
+                  isPositive(form.threshold)
+                    ? `Pedir OK sobre ${money(form.threshold, "USD")}`
+                    : thresholdState(form.threshold) === "zero"
+                      ? THRESHOLD_ZERO
+                      : THRESHOLD_UNSET
+                }
                 empty={!isPositive(form.threshold)}
                 suggested={suggested.has("threshold")}
                 editLabel="Editar umbral de OK"

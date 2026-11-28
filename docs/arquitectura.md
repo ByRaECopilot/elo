@@ -85,7 +85,7 @@ ejecutor, ni del bot al pipeline. Esas ausencias están impuestas por tests (ver
 | Telegram | `backend/apoyo/telegram` | Bot (polling o webhook), invitaciones, avisos y bandeja de salida |
 | Belo | `backend/apoyo/belo` | Puerto de lectura y operación, simulador, cliente MCP de solo lectura, datos reales con su modo propuesta (`real.py`) y herramienta de operador |
 | Contrato de movimientos | `backend/apoyo/vault_contract` | Tipos y un puerto (`VaultMovesPort`) que es lo único que la API conoce de mover el ahorro. Sin E/S, sin llaves, sin cliente de belo |
-| Movimientos a una alcancía | `backend/apoyo/vault_moves` | Política pura de movimientos reales, servicio (proponer, firma 1, inicio, código, sondeo, conciliación), registro propio `belo_moves.sqlite` y comando de operador. Con el flag apagado no se construye ni abre nada |
+| Movimientos a una alcancía | `backend/apoyo/vault_moves` | Política pura de movimientos reales, servicio (proponer, firma 1, inicio, código, sondeo —también desde el scheduler—, conciliación), registro propio `belo_moves.sqlite` y comando de operador. Con el flag apagado no se construye ni abre nada |
 | Firmante | `backend/apoyo/belo_write` | Único camino de escritura hacia belo: lista blanca de herramientas con hash del esquema, adaptador MCP, cifrado del token de escritura y un adaptador falso para tests |
 | Gastos | `backend/apoyo/expenses` | Categoriza lo que pagas con la tarjeta y lo deja a disposición de «Tu mes» |
 | Cuentas | `backend/apoyo/auth` | Verifica ID tokens de Firebase en el servidor |

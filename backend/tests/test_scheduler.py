@@ -110,3 +110,33 @@ def test_wake_hace_que_el_corte_de_demo_corra_menos_de_un_segundo_despues_de_su_
         elapsed = time.monotonic() - started
         assert cut is not None and cut["outcome"] == "planned" and cut["trigger"] == "demo"
         assert 9.9 <= elapsed <= 11.5, elapsed
+
+
+async def test_los_trabajos_inyectados_corren_en_cada_vuelta_y_uno_caido_no_frena_a_los_demas(settings, clock, prices):
+    c = make(settings, clock, prices)
+    ran = []
+
+    async def caido():
+        raise RuntimeError("boom")
+
+    async def bueno():
+        ran.append(1)
+
+    sched = Scheduler(c.pipeline, c.ledger, settings, clock, None, [caido, bueno])
+    await sched.tick()
+    await sched.tick()
+    assert ran == [1, 1]
+
+
+def test_la_app_inyecta_el_sondeo_de_movimientos_solo_con_la_funcion_prendida(settings, clock, prices, tmp_path):
+    from apoyo.app import build_container
+    from .test_vault_moves_api import TOOLS, WRITE_KEY
+
+    _, off = build_container(settings, clock=clock, prices=prices)
+    assert off._jobs == []
+    on_settings = replace(settings, vault_moves_enabled=True, vault_moves_space_id="s", belo_write_token_key=WRITE_KEY,
+                          belo_moves_db_path=str(tmp_path / "m.sqlite"), belo_write_tools=TOOLS,
+                          vault_first_time_cap_minor=100, vault_per_move_cap_minor=500, vault_daily_cap_minor=1_000,
+                          vault_monthly_cap_minor=3_000)
+    container, on = build_container(on_settings, clock=clock, prices=prices)
+    assert [j.__name__ for j in on._jobs] == ["poll_open"] and on._jobs[0].__self__ is container.vault_moves

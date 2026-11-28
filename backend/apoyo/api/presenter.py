@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime
+from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 
+from apoyo.belo import mcp_normalize as norm
+from apoyo.belo.mcp_link import PermissionMissing, ReauthRequired
 from apoyo.demo import persona_info
 from apoyo.domain import MandateRules, Money, floor_bps, iso, parse_iso
 from apoyo.domain import types as t
@@ -25,10 +29,12 @@ from apoyo.ledger.destinations import DestinationRepo
 from .deps import Container
 from .expense_view import breakdown, total_usd
 
+log = logging.getLogger("apoyo.presenter")
 _FALLBACK_NOTE = " · cotización de respaldo"
 _STATIC_NOTE = " · cotización de respaldo: tasa fija de ejemplo, no es de Belo"
 _NO_PAIR_SOURCES = ("simulated_fixed", "static_fallback")
 _YIELD_LABEL = "Rendimiento generado este mes · variable, puede bajar"
+_REAL_YIELD_LABEL = "Rendimiento de tus alcancías en belo · variable, puede bajar"
 
 
 def _fx_note(source: str | None) -> str | None:
@@ -251,8 +257,11 @@ class Presenter:
     # ------------------------------------------------------------------ cobros, período y cortes
     def collection_json(self, row, tz: str) -> dict:
         occurred = parse_iso(row["occurred_at"])
-        return {"movement_id": row["id"], "amount": _usd(row["amount_minor"]), "payer_label": row["counterparty"],
-                "occurred_at": row["occurred_at"], "occurred_local": local_stamp(occurred, tz)}
+        out = {"movement_id": row["id"], "amount": _usd(row["amount_minor"]), "payer_label": row["counterparty"],
+               "occurred_at": row["occurred_at"], "occurred_local": local_stamp(occurred, tz)}
+        if row["provider"] == "mcp" and row["provider_ref"]:
+            out["belo_ref"] = row["provider_ref"]            # el id del movimiento en belo: abre su detalle y estado
+        return out
 
     def next_cut_json(self, space_id: str) -> dict | None:
         now = self.c.clock()
@@ -368,8 +377,42 @@ class Presenter:
         return out
 
     # ------------------------------------------------------------------ estado
+    async def real_yield_json(self, space_id: str, month: str) -> dict:
+        """Rendimiento REAL de las alcancías de belo (`belo_get_vault`), con su estado: `ok`, `no_vaults`,
+        `missing_permission` o `unavailable`. Los montos viajan como strings decimales; el total del mes suma solo
+        alcancías en dólares digitales (USD, USDT, USDC)."""
+        real = self.c.real
+        status, vaults, total = "ok", [], Decimal(0)
+        try:
+            got = await real.vault_yields(space_id)
+        except PermissionMissing:
+            status, got = "missing_permission", None
+        except ReauthRequired:
+            status, got = "unavailable", None
+        except Exception as exc:  # noqa: BLE001
+            log.warning("belo_yield_failed %s", type(exc).__name__)
+            status, got = "unavailable", None
+        if got is not None:
+            vaults = [{"name": v["name"], "currency": v["currency"], "rate": v["rate"], "balance": v["balance"],
+                       "earned_today": v["earned"]["today"] if v["earned"] else None,
+                       "earned_month": v["earned"]["month"] if v["earned"] else None,
+                       "earned_total": v["earned"]["total"] if v["earned"] else None} for v in got["vaults"]]
+            status = "ok" if vaults else "no_vaults"
+            for v in vaults:
+                amount = norm.to_decimal(v["earned_month"])
+                if v["currency"] in norm.DOLLAR_CURRENCIES and amount is not None:
+                    total += amount
+        return {"amount": Money(int((total * 10 ** 6).to_integral_value(rounding=ROUND_DOWN)), "USDT").to_dict(),
+                "month": month, "simulated": False, "as_of": iso(self.c.clock()), "label": _REAL_YIELD_LABEL,
+                "data_source": "belo_real",
+                "real": {"status": status, "vaults": vaults, "total_month": norm.amount_str(total), "currency": "USD",
+                         "partial": bool(got and got["partial"])}}
+
     async def yield_json(self, space_id: str, month: str) -> dict | None:
-        """Rendimiento de la meta, aparte de toda cuenta. El lector nunca lanza; si algo falla, no se muestra."""
+        """Rendimiento de la meta, aparte de toda cuenta. Con el vínculo de belo activo es el real de las alcancías; si
+        no, el del simulador. El lector nunca lanza; si algo falla, no se muestra."""
+        if self.c.real is not None and self.c.real.linked(space_id):
+            return await self.real_yield_json(space_id, month)
         try:
             got = await self.c.reader.get_goal_yield(space_id, month)
         except Exception:

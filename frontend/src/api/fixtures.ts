@@ -895,6 +895,18 @@ export const fixtureApi: Api = {
   async beloConnect() {
     throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");
   },
+  async beloContacts() {
+    throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");
+  },
+  async beloContact() {
+    throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");
+  },
+  async beloDepositAddresses() {
+    throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");
+  },
+  async beloTransaction() {
+    throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");
+  },
   async beloDisconnect() {},
   async vaultMoves() {
     throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");

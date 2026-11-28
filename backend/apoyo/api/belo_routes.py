@@ -8,11 +8,14 @@ pedir la conexión. Sin las dos cosas el code no se canjea.
 from __future__ import annotations
 
 import logging
+import re
+from collections.abc import Awaitable, Callable
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import RedirectResponse
 
-from apoyo.belo.mcp_link import BeloLink, BeloLinkError, ReauthRequired, SiteNotEnabled
+from apoyo.belo.mcp_link import BeloLink, BeloLinkError, PermissionMissing, ReauthRequired, SiteNotEnabled
+from apoyo.belo.real import RealBelo
 
 from .deps import ApiError, SessionCtx, container_of, require_session, require_session_csrf
 
@@ -23,6 +26,8 @@ UNAVAILABLE = "No pude leer tu belo ahora."
 SITE_NOT_ENABLED = "belo todavía no habilita este sitio para la conexión directa."
 _NONCE_MAX_AGE = 600
 _DONE = "/?belo={}#/panel"
+_REF_RE = re.compile(r"^[A-Za-z0-9_.:\-]{1,120}$")
+_SEARCH_MAX = 60
 
 
 def _nonce_cookie(request: Request) -> str:
@@ -106,3 +111,73 @@ async def summary(request: Request, ctx: SessionCtx = Depends(require_session)) 
 async def disconnect(request: Request, ctx: SessionCtx = Depends(require_session_csrf)) -> dict:
     owner_link(request, ctx).disconnect(ctx.space_id)
     return {"connected": False}
+
+
+# ---------------------------------------------------------------------------------------------------- lectura ampliada
+async def _read_envelope(request: Request, ctx: SessionCtx, bucket: str, limit: int,
+                         load: Callable[[RealBelo], Awaitable[dict]]) -> dict:
+    """Una lectura de belo con un estado que la pantalla entiende sin excepciones: `ok`, `not_connected`, `reauth`,
+    `missing_permission` (el vínculo se hizo antes de pedir ese permiso) o `unavailable`. En el log solo va el tipo del
+    fallo: jamás el contenido leído."""
+    link = owner_link(request, ctx)
+    real = container_of(request).real
+    if real is None or not link.is_connected(ctx.space_id):
+        return {"status": "not_connected"}
+    _rate(request, ctx, bucket, limit)
+    try:
+        return {"status": "ok", **await load(real)}
+    except PermissionMissing as exc:
+        log.info("belo_%s_missing_permission %s", bucket, exc.scope)
+        return {"status": "missing_permission"}
+    except ReauthRequired:
+        return {"status": "reauth"}
+    except Exception as exc:  # noqa: BLE001
+        log.warning("belo_%s_failed %s", bucket, type(exc).__name__)
+        return {"status": "unavailable"}
+
+
+def _ref(value: str) -> str:
+    if not _REF_RE.match(value):
+        raise ApiError(400, "VALIDATION_ERROR", "Identificador inválido.")
+    return value
+
+
+@router.get("/contacts")
+async def contacts(request: Request, search: str = "", ctx: SessionCtx = Depends(require_session)) -> dict:
+    term = " ".join(search.split())[:_SEARCH_MAX]
+    return await _read_envelope(request, ctx, "contacts", 30,
+                                lambda real: _contacts(real, ctx.space_id, term))
+
+
+async def _contacts(real: RealBelo, space_id: str, term: str) -> dict:
+    return {"contacts": await real.contacts(space_id, term)}
+
+
+@router.get("/contacts/{contact_id}")
+async def contact(contact_id: str, request: Request, response: Response, ctx: SessionCtx = Depends(require_session)) -> dict:
+    ref = _ref(contact_id)
+    response.headers["Cache-Control"] = "no-store"
+    return await _read_envelope(request, ctx, "contact", 60, lambda real: _contact(real, ctx.space_id, ref))
+
+
+async def _contact(real: RealBelo, space_id: str, ref: str) -> dict:
+    return {"contact": await real.contact(space_id, ref)}
+
+
+@router.get("/deposit-addresses")
+async def deposit_addresses(request: Request, ctx: SessionCtx = Depends(require_session)) -> dict:
+    return await _read_envelope(request, ctx, "deposits", 30, lambda real: _deposits(real, ctx.space_id))
+
+
+async def _deposits(real: RealBelo, space_id: str) -> dict:
+    return {"addresses": await real.deposit_addresses(space_id)}
+
+
+@router.get("/transactions/{transaction_id}")
+async def transaction(transaction_id: str, request: Request, ctx: SessionCtx = Depends(require_session)) -> dict:
+    ref = _ref(transaction_id)
+    return await _read_envelope(request, ctx, "transaction", 60, lambda real: _transaction(real, ctx.space_id, ref))
+
+
+async def _transaction(real: RealBelo, space_id: str, ref: str) -> dict:
+    return {"transaction": await real.transaction(space_id, ref)}

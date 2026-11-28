@@ -24,6 +24,8 @@ export type OblRow = {
 export type SupRow = {
   id: string;
   beneficiary_id: string;
+  /** Nombre que escribió la persona («mamá»); el borrador no trae ids, así que ayuda a elegir a quién registrado. */
+  hint_name?: string;
   purpose: string;
   amount: string;
   currency: Currency;
@@ -56,7 +58,7 @@ export const isPositive = (s: string) => s.trim() !== "" && Number.isFinite(num(
 export const isPct = (s: string) => isPositive(s) && num(s) <= 100;
 export const isDay = (s: string) => Number.isInteger(num(s)) && num(s) >= 1 && num(s) <= 28 && s.trim() !== "";
 
-const txt = (minor: number | undefined) => (minor === undefined ? "" : String(minorToMajor(minor)).replace(".", ","));
+const txt = (minor: number | undefined | null) => (minor == null ? "" : String(minorToMajor(minor)).replace(".", ","));
 const pct = (bps: number | undefined) => (bps === undefined ? "" : String(bps / 100).replace(".", ","));
 let seq = 0;
 export const newId = (p: string) => `${p}-${++seq}`;
@@ -75,9 +77,9 @@ export function draftToForm(draft: MandateDraft, view: MandateView): { form: For
         id,
         key: o.key || id,
         label: o.label,
-        due_day: String(o.due_day),
+        due_day: o.due_day == null ? "" : String(o.due_day),
         amount: txt(o.pay_amount_minor),
-        currency: o.pay_currency,
+        currency: o.pay_currency ?? "PEN",
         destination_id: o.destination_id || known?.obligations.find((k) => k.key === o.key)?.destination_id || "",
       };
     }),
@@ -87,10 +89,11 @@ export function draftToForm(draft: MandateDraft, view: MandateView): { form: For
       const ben = view.beneficiaries.find((b) => b.id === s.beneficiary_id);
       return {
         id,
-        beneficiary_id: s.beneficiary_id,
-        purpose: s.purpose,
+        beneficiary_id: s.beneficiary_id ?? "",
+        hint_name: s.beneficiary_name,
+        purpose: s.purpose ?? "",
         amount: txt(s.pay_amount_minor),
-        currency: s.pay_currency,
+        currency: s.pay_currency ?? "ARS",
         destination_id: s.destination_id || ben?.destinations[0]?.id || "",
       };
     }),
@@ -104,7 +107,7 @@ export function draftToForm(draft: MandateDraft, view: MandateView): { form: For
   if (form.capPct) suggested.add("cap");
   if (form.buffer) suggested.add("buffer");
   if (form.goalName) suggested.add("savings");
-  if (form.threshold) suggested.add("threshold");
+  if (form.threshold.trim() !== "") suggested.add("threshold");
   return { form, suggested };
 }
 

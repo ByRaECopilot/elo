@@ -22,6 +22,8 @@ from apoyo.domain.types import ApoyoError, NotFound
 from apoyo.ledger import Ledger
 from apoyo.prices import PriceFeed
 
+from .privacy import llm_safe_text
+
 log = logging.getLogger("apoyo.expenses")
 CategorizeFn = Callable[[str, str | None], Awaitable[str | None]]    # (comercio, espacio) -> categoría o None
 
@@ -62,6 +64,17 @@ class ExpenseService:
             raise ExpenseRateUnavailable("No tengo una cotización confiable para convertir ese gasto a USD.")
         return max(1, debit_for_pay(amount_minor, currency, fx.rate)), str(fx.rate), fx.source
 
+    @staticmethod
+    def _llm_text(movement: sqlite3.Row, text: str) -> str | None:
+        """Lo que sale hacia el modelo. Un gasto de la cuenta real de belo (`provider` «mcp») manda solo lo mínimo y, si el
+        texto trae datos personales, nada (se categoriza por reglas); la demo manda su texto de ejemplo tal cual."""
+        if movement["provider"] != "mcp":
+            return text or None
+        safe = llm_safe_text(text)
+        if safe is None and text:
+            log.info("expense_llm_skipped_personal_data")          # solo el hecho: nunca el texto
+        return safe
+
     async def ingest(self, space_id: str) -> list[str]:
         """Categoriza los gastos nuevos de la cuenta y avisa (una vez, en lote). Devuelve los movimientos nuevos."""
         async with self._locks[space_id]:
@@ -75,9 +88,10 @@ class ExpenseService:
                     continue                       # sin cotización: se reintenta en la próxima vuelta
                 text = " ".join(x for x in (m["counterparty"], m["description"]) if x)
                 category, by = guess_category(text), "rules"
-                if category == "other" and self._categorize is not None and text:
+                to_llm = self._llm_text(m, text)
+                if category == "other" and self._categorize is not None and to_llm:
                     try:
-                        guessed = await self._categorize(text, space_id)
+                        guessed = await self._categorize(to_llm, space_id)
                     except Exception as exc:
                         log.warning("expense_categorize_failed type=%s", type(exc).__name__)
                         guessed = None

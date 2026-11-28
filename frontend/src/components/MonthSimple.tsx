@@ -1,4 +1,5 @@
-import type { MonthInSimple, YieldView } from "../api/types";
+import type { MonthInSimple, RealYield, YieldView } from "../api/types";
+import { fmtDecimal } from "../lib/format";
 import { PROPOSAL_NOTE, RealDataTag } from "./RealDataTag";
 
 /**
@@ -45,8 +46,58 @@ export function MonthSimple({ month, title = "Tu mes, en simple" }: { month: Mon
   );
 }
 
-/** El rendimiento va aparte de la cuenta del mes y siempre rotulado como simulado. */
+const REAL_YIELD_MESSAGE: Record<"no_vaults" | "missing_permission" | "unavailable", string> = {
+  no_vaults: "No tienes alcancías en belo, así que todavía no hay rendimiento que mostrar.",
+  missing_permission: "Reconecta belo para ver el rendimiento de tus alcancías.",
+  unavailable: "No pude leer el rendimiento de tus alcancías ahora.",
+};
+
+function RealYieldBlock({ r, className }: { r: RealYield; className: string }) {
+  return (
+    <div className={`rounded-md border border-border bg-surface-2 p-3 ${className}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="t-small font-semibold">Rendimiento de este mes</span>
+        <RealDataTag source="belo_real" />
+      </div>
+      {r.status === "ok" ? (
+        <>
+          <div className="money t-amount-lg">
+            {fmtDecimal(r.total_month)} {r.currency}
+          </div>
+          <ul className="mt-2 divide-y divide-border">
+            {r.vaults.map((v, i) => (
+              <li key={`${v.name}-${i}`} className="flex items-start justify-between gap-3 py-2 t-small">
+                <span className="min-w-0">
+                  <span className="block truncate font-medium">{v.name}</span>
+                  <span className="block text-muted">
+                    {v.rate ? `Tasa ${v.rate} · ` : ""}
+                    {v.earned_today !== null ? `hoy ${fmtDecimal(v.earned_today)}` : "hoy sin dato"}
+                  </span>
+                </span>
+                <span className="money shrink-0 text-right font-semibold">
+                  {v.earned_month !== null ? `${fmtDecimal(v.earned_month)} ${v.currency ?? ""}` : "—"}
+                  <span className="block t-caption font-normal text-muted">
+                    {v.earned_total !== null ? `en total ${fmtDecimal(v.earned_total)}` : ""}
+                  </span>
+                </span>
+              </li>
+            ))}
+          </ul>
+          {r.partial && <p className="t-caption text-muted">De alguna alcancía no pude leer lo ganado.</p>}
+          <p className="t-caption text-muted">No está garantizado y no entra en la cuenta de tu mes.</p>
+        </>
+      ) : (
+        <p className="mt-1 t-small text-muted" role="status">
+          {REAL_YIELD_MESSAGE[r.status]}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** El rendimiento va aparte de la cuenta del mes. Con belo vinculado es el real; si no, siempre rotulado como simulado. */
 export function YieldBlock({ y, className = "" }: { y: YieldView; className?: string }) {
+  if (y.real) return <RealYieldBlock r={y.real} className={className} />;
   return (
     <div className={`rounded-md border border-border bg-surface-2 p-3 ${className}`}>
       <div className="flex items-center justify-between gap-2">

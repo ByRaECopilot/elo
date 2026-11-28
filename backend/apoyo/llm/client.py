@@ -42,6 +42,13 @@ class LLMClient(Protocol):
     def status(self) -> Literal["ok", "degraded", "disabled"]: ...
 
 
+def _problems(exc: Exception) -> str:
+    """Dónde y por qué falló la validación, sin los valores: lo que dijo la persona o el modelo no va al registro."""
+    if isinstance(exc, ValidationError):
+        return ";".join(f"{'.'.join(str(p) for p in e['loc'])}:{e['type']}" for e in exc.errors()[:8])
+    return type(exc).__name__
+
+
 def _result(outcome: LlmOutcome, value: Any = None, error_type: str | None = None) -> LlmResult:
     return LlmResult(outcome == "ok", value, outcome, uuid.uuid4().hex, error_type)
 
@@ -121,6 +128,8 @@ class DeepSeekClient:
             value = schema.model_validate_json(text)
         except (ValidationError, ValueError) as exc:
             self._last = "invalid_output"
+            log.warning("llm_invalid_output purpose=%s served_model=%s problems=%s", purpose, self.served_model,
+                        _problems(exc))
             return _result("invalid_output", error_type=type(exc).__name__)
         self._last = "ok"
         return _result("ok", value)

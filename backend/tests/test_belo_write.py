@@ -173,15 +173,45 @@ async def test_i6_el_esquema_que_pide_mas_de_lo_declarado_no_se_llama():
     assert exc.value.code == "WRITE_ARGS_NOT_ALLOWED" and mcp.calls == []
 
 
-async def test_i6_el_monto_numerico_se_envia_como_numero_si_el_esquema_lo_pide():
+def _schema_con_monto(kind: str):
     schema = {**SCHEMAS["vault_deposit"], "properties": {**SCHEMAS["vault_deposit"]["properties"],
-                                                          "amount": {"type": "number"}}}
+                                                          "amount": {"type": kind}}}
     cfg = json.loads(config_json())
     cfg["tools"]["initiate"]["schema_sha256"] = schema_sha256(schema)
+    return schema, json.dumps(cfg)
+
+
+async def test_i6_el_monto_nunca_viaja_como_float_un_esquema_number_no_se_llama():
+    """0.1 + 0.2 en binario es 0.30000000000000004: con un esquema `number` no se puede emitir el Decimal exacto."""
+    schema, cfg = _schema_con_monto("number")
     mcp = FakeMcp(tools={**SCHEMAS, "vault_deposit": schema}, responses={"vault_deposit": OK_INITIATE})
-    await writer(mcp, json.dumps(cfg)).initiate_deposit(vault_ref="v", amount=Decimal("1.5"), currency="USDT",
-                                                        idempotency_key="k")
-    assert mcp.calls[0][1]["amount"] == 1.5
+    with pytest.raises(WriteNotSent) as exc:
+        await writer(mcp, cfg).initiate_deposit(vault_ref="v", amount=Decimal("0.1") + Decimal("0.2"), currency="USDT",
+                                                idempotency_key="k")
+    assert exc.value.code == "WRITE_AMOUNT_TYPE_UNSUPPORTED" and mcp.calls == []
+
+
+async def test_i6_un_float_como_monto_se_rechaza_antes_de_conectar():
+    mcp = FakeMcp()
+    with pytest.raises(WriteNotSent) as exc:
+        await writer(mcp).initiate_deposit(vault_ref="v", amount=0.1 + 0.2, currency="USDT", idempotency_key="k")
+    assert exc.value.code == "WRITE_AMOUNT_TYPE_UNSUPPORTED" and mcp.opened == 0 and mcp.calls == []
+
+
+async def test_i6_el_monto_en_texto_es_exacto_y_un_integer_solo_si_es_entero():
+    mcp = FakeMcp(responses={"vault_deposit": OK_INITIATE})
+    await writer(mcp).initiate_deposit(vault_ref="v", amount=Decimal("0.1") + Decimal("0.2"), currency="USDT",
+                                       idempotency_key="k")
+    assert mcp.calls[0][1]["amount"] == "0.30"
+    schema, cfg = _schema_con_monto("integer")
+    mcp = FakeMcp(tools={**SCHEMAS, "vault_deposit": schema}, responses={"vault_deposit": OK_INITIATE})
+    await writer(mcp, cfg).initiate_deposit(vault_ref="v", amount=Decimal("2"), currency="USDT", idempotency_key="k")
+    assert mcp.calls[0][1]["amount"] == 2 and isinstance(mcp.calls[0][1]["amount"], int)
+    mcp = FakeMcp(tools={**SCHEMAS, "vault_deposit": schema}, responses={"vault_deposit": OK_INITIATE})
+    with pytest.raises(WriteNotSent) as exc:                          # 1.5 no se trunca a 1
+        await writer(mcp, cfg).initiate_deposit(vault_ref="v", amount=Decimal("1.5"), currency="USDT",
+                                                idempotency_key="k")
+    assert exc.value.code == "WRITE_AMOUNT_TYPE_UNSUPPORTED" and mcp.calls == []
 
 
 async def test_i6_sin_token_de_escritura_no_se_abre_conexion():

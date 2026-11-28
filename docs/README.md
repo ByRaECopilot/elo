@@ -18,7 +18,9 @@ cada movimiento de dinero. Todo lo que mueve plata queda en un registro que solo
 | [api.md](api.md) | Endpoints, sesión, CSRF, formato de errores y límites |
 | [datos.md](datos.md) | Esquema del registro, por qué es append-only y cómo se maneja el dinero con enteros y `Decimal` |
 | [seguridad.md](seguridad.md) | Guardián de tres estados, topes, kill switch, palabra secreta, OAuth con belo, guardas de la escritura en belo, rate limit |
+| [evaluacion-llm.md](evaluacion-llm.md) | Cuánto acierta el modelo al leer un plan, con casos reales, y cómo se mide |
 | [integracion-belo-mcp.md](integracion-belo-mcp.md) | Cómo se conecta Elo con belo: lectura real, modo propuesta, mover el ahorro a una alcancía (apagado), vínculo por operador y el código por correo |
+| [feedback-mcp-belo.md](feedback-mcp-belo.md) | Feedback para belo sobre el MCP: lo que funcionó y lo que más nos frenó al integrarlo |
 | [desarrollo-local.md](desarrollo-local.md) | Levantar backend y frontend, correr los tests y el stack completo con Docker |
 | [despliegue.md](despliegue.md) | Variables de entorno, Docker + Caddy, respaldo y reversión |
 | [decisiones.md](decisiones.md) | Las decisiones de diseño más importantes y la razón de cada una |

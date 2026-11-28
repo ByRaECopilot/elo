@@ -20,7 +20,7 @@ const TYPE_LABEL: Record<string, string> = {
   yield: "Rendimiento",
 };
 
-const typeLabel = (t: string | null) => (t ? (TYPE_LABEL[t.toLowerCase()] ?? t) : null);
+export const typeLabel = (t: string | null) => (t ? (TYPE_LABEL[t.toLowerCase()] ?? t) : null);
 const label = (t: BeloTx) => t.description ?? typeLabel(t.type) ?? "Movimiento";
 
 function when(iso: string | null): string {

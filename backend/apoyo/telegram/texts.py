@@ -139,10 +139,12 @@ def draft_summary(rules: dict[str, Any]) -> str:
         lines.append(f"Cobro esperado al mes: {_money(rules['expected_monthly_income_minor'], 'USD')}.")
     for o in rules.get("obligations", []):
         due = f" el día {o['due_day']}" if o.get("due_day") else ""
-        lines.append(f"Pago {o['label']}: {_money(o['pay_amount_minor'], o['pay_currency'])}{due}.")
+        amount = _money(o["pay_amount_minor"], o["pay_currency"]) if o.get("pay_amount_minor") else "falta el monto"
+        lines.append(f"Pago {o['label']}: {amount}{due}.")
     for s in rules.get("support", []):
-        lines.append(f"Apoyo a {s['beneficiary_name']} ({s['purpose']}): "
-                     f"{_money(s['pay_amount_minor'], s['pay_currency'])}.")
+        amount = _money(s["pay_amount_minor"], s["pay_currency"]) if s.get("pay_amount_minor") else "falta el monto"
+        purpose = f" ({s['purpose']})" if s.get("purpose") else ""
+        lines.append(f"Apoyo a {s['beneficiary_name']}{purpose}: {amount}.")
     if "support_cap_income_bps" in rules:
         lines.append(f"Todo el apoyo no pasa de {pct_text(rules['support_cap_income_bps'])} de lo que cobres en el mes.")
     if "buffer_target_minor" in rules:

@@ -3,6 +3,7 @@ import { api, ApiError } from "../../api";
 import type { DestinationKind } from "../../api/types";
 import { useToast } from "../../components/Toast";
 import { useStore } from "../../store/AppStore";
+import { BeloContactPicker } from "./BeloContactPicker";
 import { EditSheet, type Field } from "./EditSheet";
 
 export type RegisterKind = "biller" | "person";
@@ -86,6 +87,7 @@ export function RegisterSheet({ kind, onClose }: { kind: RegisterKind | null; on
       initial={kind === "person" ? initial : {}}
       onSave={(v) => void save(v)}
       onClose={onClose}
+      header={kind === "person" ? (fill, vals) => <BeloContactPicker fill={fill} hasName={Boolean(vals.display_name?.trim())} /> : undefined}
     />
   );
 }

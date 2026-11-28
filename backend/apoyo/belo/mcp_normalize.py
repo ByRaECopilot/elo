@@ -15,7 +15,8 @@ from typing import Any
 
 ALWAYS_SHOWN = ("USD", "USDC", "USDT")        # se listan aunque estén en 0
 MAX_TRANSACTIONS = 10
-_LIST_KEYS = ("balances", "transactions", "vaults", "items", "data", "results", "docs", "records", "result")
+_LIST_KEYS = ("balances", "transactions", "vaults", "contacts", "addresses", "items", "data", "results", "docs", "records",
+              "result")
 
 
 def to_decimal(raw: Any) -> Decimal | None:
@@ -163,6 +164,158 @@ def vaults(payload: Any) -> list[dict]:
             "rate": _rate(item),
         })
     return out
+
+
+# ---------------------------------------------------------------------------------------------------- lectura ampliada
+# Detalle de alcancía, contactos, direcciones de depósito y un movimiento. Misma regla: tolerante con los nombres de campo,
+# nunca inventa un dato, y los montos salen como string decimal.
+MAX_CONTACTS = 30
+MAX_VAULT_DETAILS = 10
+_ID_KEYS = ("id", "transactionId", "txId", "uuid", "contactId", "vaultId")
+_ADDRESS_KEYS = ("address", "value", "accountNumber", "account", "cbu", "cvu", "iban", "alias", "phone", "phoneNumber",
+                 "username", "tag")
+_DEST_LABELS = {"bank_account": "Cuenta bancaria", "phone": "Celular", "belo_tag": "Usuario de belo"}
+_STATUS_LABELS = {"success": "Completado", "pending": "En proceso", "failed": "No se completó"}
+_STATUS_MAP = {"success": "success", "succeeded": "success", "completed": "success", "complete": "success",
+               "settled": "success", "done": "success", "confirmed": "success",
+               "failed": "failed", "rejected": "failed", "cancelled": "failed", "canceled": "failed", "expired": "failed",
+               "pending": "pending", "processing": "pending", "in_progress": "pending", "awaiting_confirmation": "pending"}
+
+
+def _unwrap(payload: Any, keys: tuple[str, ...]) -> Any:
+    """`{"vault": {...}}` o `{"data": {...}}` -> el objeto de adentro; cualquier otra forma queda como llegó."""
+    if isinstance(payload, dict):
+        for key in keys:
+            if isinstance(payload.get(key), dict):
+                return payload[key]
+    return payload
+
+
+def _ident(item: dict) -> str | None:
+    raw = _first(item, _ID_KEYS)
+    return str(raw)[:120] if raw is not None else None
+
+
+def _name_of(item: dict, default: str) -> str:
+    details = item.get("details") if isinstance(item.get("details"), dict) else {}
+    raw = (_first(details, ("name", "title", "label", "goal"))
+           or _first(item, ("name", "displayName", "fullName", "title", "label", "nickname")))
+    return " ".join(str(raw).split())[:80] if raw is not None else default
+
+
+def mask_value(value: str) -> str:
+    """Solo las últimas 4 posiciones: lo que se muestra de una cuenta antes de elegirla."""
+    value = value.strip()
+    return "*" * len(value) if len(value) <= 4 else "*" * min(len(value) - 4, 8) + value[-4:]
+
+
+def vault_ids(payload: Any) -> list[str | None]:
+    """Id de cada alcancía de `belo_list_vaults`, en el mismo orden que `vaults()` (None si una no trae id)."""
+    return [_ident(item) for item in _records(payload)]
+
+
+def _earned(raw: Any, key: str) -> str | None:
+    if not isinstance(raw, dict):
+        return None
+    value = to_decimal(raw.get(key))
+    return amount_str(value) if value is not None else None
+
+
+def vault_detail(payload: Any) -> dict | None:
+    """Una alcancía con lo ganado (`earned`: hoy, mes y total). None si la forma no se reconoce."""
+    item = _unwrap(payload, ("vault", "data", "result"))
+    if not isinstance(item, dict) or not item:
+        return None
+    amount, inner_cur = _money_of(_first(item, ("balance", "amount", "available", "total")))
+    earned = item.get("earned") if isinstance(item.get("earned"), dict) else None
+    if earned is None and amount is None:
+        return None
+    return {"name": _name_of(item, "Alcancía"), "currency": _currency(item) or inner_cur,
+            "balance": amount_str(amount) if amount is not None else None, "rate": _rate(item),
+            "earned": None if earned is None else {k: _earned(earned, k) for k in ("today", "month", "total")}}
+
+
+def destination_kind(address_type: Any) -> str:
+    """Tipo de cuenta de belo -> tipo de destino de Elo. Lo que no se reconoce es cuenta bancaria; la persona lo corrige."""
+    word = re.sub(r"[^A-Z]", "", str(address_type or "").upper())
+    if any(w in word for w in ("PHONE", "MOBILE", "CELL")):
+        return "phone"
+    if "BELO" in word or word in ("USERNAME", "TAG", "HANDLE"):
+        return "belo_tag"
+    return "bank_account"
+
+
+def _accounts(item: dict, *, full: bool) -> list[dict]:
+    raw = _first(item, ("addresses", "accounts"))
+    out = []
+    for a in (raw if isinstance(raw, list) else []):
+        if not isinstance(a, dict):
+            continue
+        value = _first(a, _ADDRESS_KEYS)
+        kind = destination_kind(_first(a, ("addressType", "type", "kind")))
+        text = str(value).strip() if value is not None and not isinstance(value, (dict, list)) else None
+        if not text and full:
+            continue                                    # sin dato de cuenta no hay nada que rellenar
+        row = {"kind": kind, "type_label": _DEST_LABELS[kind], "masked": mask_value(text) if text else None}
+        if full and text:
+            row["address"] = text[:200]
+        out.append(row)
+    return out[:10]
+
+
+def contacts(payload: Any) -> list[dict]:
+    """Libreta de contactos para elegir: nombre y tipo de cuenta enmascarado, nunca el número completo."""
+    out = []
+    for item in _records(payload)[:MAX_CONTACTS]:
+        ident = _ident(item)
+        if ident:
+            out.append({"id": ident, "name": _name_of(item, "Contacto"), "accounts": _accounts(item, full=False)})
+    return out
+
+
+def contact(payload: Any) -> dict | None:
+    """Un contacto con sus cuentas completas (solo para rellenar el formulario de la persona nueva)."""
+    item = _unwrap(payload, ("contact", "data", "result"))
+    if not isinstance(item, dict):
+        return None
+    ident = _ident(item)
+    if not ident:
+        return None
+    return {"id": ident, "name": _name_of(item, "Contacto"), "accounts": _accounts(item, full=True)}
+
+
+def deposit_addresses(payload: Any, default_currency: str | None = None) -> list[dict]:
+    """Direcciones para recibir: una por moneda y red. Acepta una lista plana o una moneda con sus redes dentro."""
+    out: list[dict] = []
+    items = _records(payload) or ([payload] if isinstance(payload, dict) else [])
+    for item in items:
+        nested = item.get("networks") if isinstance(item.get("networks"), list) else None
+        currency = _currency(item) or default_currency
+        for row in ([x for x in nested if isinstance(x, dict)] if nested else [item]):
+            address = _first(row, ("address", "depositAddress", "value"))
+            network = _first(row, ("network", "networkName", "chain", "blockchain"))
+            cur = _currency(row) or currency
+            if address is None or network is None or cur is None:
+                continue
+            memo = _first(row, ("memo", "tag", "destinationTag"))
+            out.append({"currency": cur, "network": " ".join(str(network).split())[:40],
+                        "address": str(address).strip()[:200], "memo": str(memo)[:60] if memo is not None else None})
+    return out
+
+
+def transaction_detail(payload: Any) -> dict | None:
+    """Un movimiento con su estado actual: `pending`, `success`, `failed` o `unknown`."""
+    item = _unwrap(payload, ("transaction", "data", "result"))
+    if not isinstance(item, dict) or not item:
+        return None
+    amount, inner_cur = _money_of(_first(item, ("amount", "value", "total", "sourceAmount")))
+    kind = _first(item, ("type", "kind", "category", "operationType"))
+    raw_status = _first(item, _STATUS_KEYS)
+    state = _STATUS_MAP.get(_type_name(raw_status), "unknown") if raw_status is not None else "unknown"
+    return {"id": _ident(item), "date": _date(_first(item, _DATE_KEYS)), "type": str(kind)[:40] if kind is not None else None,
+            "amount": amount_str(amount) if amount is not None else None, "currency": _currency(item) or inner_cur,
+            "description": _describe(item), "counterparty": _counterparty(item),
+            "status": state, "status_label": _STATUS_LABELS.get(state, "Estado sin confirmar")}
 
 
 # ---------------------------------------------------------------------------------------------------- movimientos reales

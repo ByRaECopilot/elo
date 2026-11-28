@@ -18,7 +18,11 @@ import type {
   MonthInSimple,
   NextCut,
   PeriodView,
+  BeloContactRead,
+  BeloContactsRead,
+  BeloDepositsRead,
   BeloSummary,
+  BeloTxRead,
   VaultMove,
   VaultMovesOverview,
   VaultOption,
@@ -81,6 +85,14 @@ export interface Api {
   /** URL de autorización de belo a la que hay que navegar. */
   beloConnect(): Promise<{ url: string }>;
   beloDisconnect(): Promise<void>;
+  /** Libreta de belo (hasta 30; `search` filtra por nombre). Solo owner con vínculo; sin permiso responde `missing_permission`. */
+  beloContacts(search?: string): Promise<BeloContactsRead>;
+  /** Un contacto con sus cuentas completas, para rellenar «Nueva persona». */
+  beloContact(id: string): Promise<BeloContactRead>;
+  /** Direcciones para cobrar en belo (USDT y USDC, una por red). */
+  beloDepositAddresses(): Promise<BeloDepositsRead>;
+  /** Detalle y estado actual de un movimiento real. */
+  beloTransaction(id: string): Promise<BeloTxRead>;
   saveMandate(body: { base_version: number; rules: MandateRules; acknowledged_warnings: string[] }): Promise<Mandate>;
   /** Mover el ahorro a una alcancía real. Solo la cuenta owner habilitada: 404 en la demo o con la función apagada. */
   vaultMoves(): Promise<VaultMovesOverview>;

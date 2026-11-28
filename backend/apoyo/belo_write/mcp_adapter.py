@@ -113,13 +113,15 @@ class McpVaultWriter:
     # --------------------------------------------------------------------------------------- armado de argumentos
     @staticmethod
     def _format_amount(amount: Decimal, schema: Any, param: str) -> Any:
-        """Texto «1.00» salvo que el esquema declare ese parámetro como número."""
+        """Texto «1.00». El monto NUNCA viaja como `float`: un 0.1 + 0.2 binario no es 0.3 y aquí se mueve dinero. Si el
+        esquema declara el parámetro como `number`, el cliente MCP no puede emitir un Decimal como número exacto, así que
+        no se llama (`WRITE_AMOUNT_TYPE_UNSUPPORTED`). Un `integer` solo se acepta si el monto es entero, sin redondear."""
         props = schema.get("properties") if isinstance(schema, dict) else None
         kind = props.get(param, {}).get("type") if isinstance(props, dict) and isinstance(props.get(param), dict) else None
         exact = amount.quantize(Decimal("0.01"), rounding=ROUND_DOWN)
-        if kind in ("number", "integer"):
-            return float(exact) if kind == "number" else int(exact)
-        return format(exact, "f")
+        if kind == "number" or (kind == "integer" and exact != exact.to_integral_value()):
+            raise WriteNotSent("WRITE_AMOUNT_TYPE_UNSUPPORTED")
+        return int(exact) if kind == "integer" else format(exact, "f")
 
     def _build_args(self, spec: ToolSpec, logical: dict[str, Any], schema: Any = None) -> dict[str, Any]:
         """Forma exacta: una clave por argumento declarado (más constantes), nada de más. Se llama una vez antes de
@@ -134,6 +136,8 @@ class McpVaultWriter:
             if key not in logical:
                 raise WriteNotSent("WRITE_ARGS_MISSING")
             value = logical[key]
+            if isinstance(value, float):
+                raise WriteNotSent("WRITE_AMOUNT_TYPE_UNSUPPORTED")
             out[param] = self._format_amount(value, schema, param) if isinstance(value, Decimal) else value
         return out
 

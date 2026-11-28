@@ -151,7 +151,8 @@ def build_container(settings: Settings, *, clock: Callable[[], datetime] | None 
         id_verifier = FirebaseVerifier(settings.firebase_project_id)
 
     async def draft(text: str, space_id: str | None):
-        return await draft_mandate(llm, text, space_id)
+        names = [b["display_name"] for b in ledger.beneficiaries(space_id)] if space_id else []
+        return await draft_mandate(llm, text, space_id, names)
 
     async def categorize(merchant: str, space_id: str | None):
         return await categorize_expense(llm, merchant, space_id)
@@ -167,6 +168,7 @@ def build_container(settings: Settings, *, clock: Callable[[], datetime] | None 
                           expenses=expenses)
         runtime = TelegramRuntime(settings, api, bot, ledger, identity)
 
+    vault_moves = build_vault_moves(settings, ledger, clock, belo_link, writer=vault_writer, balances=vault_balances)
     container = Container(settings=settings, ledger=ledger, reader=reader, controls=belo, prices=prices,
                           guardian=guardian, pipeline=pipeline, clock=clock, seed_space=seed_space,
                           draft_mandate=draft, llm_status=llm.status, decider=decider, verification=verification,
@@ -174,11 +176,10 @@ def build_container(settings: Settings, *, clock: Callable[[], datetime] | None 
                           telegram_health=runtime.status if runtime else (lambda: "off"),
                           llm_model=lambda: getattr(llm, "served_model", None) or settings.llm_model,
                           notifier=notifier, verifier=verifier, identity=id_verifier, seed_owner_space=seed_owner,
-                          expenses=expenses, belo_link=belo_link, real=real,
-                          vault_moves=build_vault_moves(settings, ledger, clock, belo_link, writer=vault_writer,
-                                                        balances=vault_balances))
+                          expenses=expenses, belo_link=belo_link, real=real, vault_moves=vault_moves)
     views.bind(container)
-    return container, Scheduler(pipeline, ledger, settings, clock, expenses)
+    jobs = [vault_moves.poll_open] if vault_moves is not None else []     # el sondeo no depende de que alguien mire la web
+    return container, Scheduler(pipeline, ledger, settings, clock, expenses, jobs)
 
 
 def create_app(settings: Settings | None = None, **overrides) -> FastAPI:

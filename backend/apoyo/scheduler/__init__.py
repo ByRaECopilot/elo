@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 
 from apoyo.config import Settings
@@ -28,12 +28,14 @@ _MIN_RETRY_SECONDS = 1.0     # tras un tick fallido no se reintenta en bucle apr
 
 class Scheduler:
     def __init__(self, pipeline: Pipeline, ledger: Ledger, settings: Settings, clock: Callable[[], datetime],
-                 expenses: ExpenseService | None = None) -> None:
+                 expenses: ExpenseService | None = None,
+                 jobs: list[Callable[[], Awaitable[object]]] | None = None) -> None:
         self.pipeline = pipeline
         self.ledger = ledger
         self.settings = settings
         self._clock = clock
         self._expenses = expenses
+        self._jobs = list(jobs or [])        # trabajos periódicos que la composición inyecta (p. ej. sondear movimientos abiertos)
         self._task: asyncio.Task | None = None
         self._wake = asyncio.Event()
         self._last_tick_failed = False
@@ -58,6 +60,11 @@ class Scheduler:
                 await self._tick_space(space_id)
             except Exception as exc:     # un espacio con problemas no frena a los demás
                 log.exception("scheduler_space_failed type=%s", type(exc).__name__)
+        for job in self._jobs:
+            try:
+                await job()
+            except Exception as exc:     # un trabajo caído no frena a los demás ni al bucle
+                log.exception("scheduler_job_failed type=%s", type(exc).__name__)
         return len(spaces)
 
     async def _run_due_demo_cut(self, space_id: str) -> None:

@@ -1,7 +1,8 @@
 """Datos REALES de belo para un espacio `owner` con el vínculo de solo lectura activo.
 
 Tres piezas, todas de lectura:
-- `RealBelo`: movimientos y saldo reales (con caché de 60 s por espacio). Nada de aquí mueve dinero.
+- `RealBelo`: movimientos, saldo, rendimiento de las alcancías, contactos, direcciones de depósito y el detalle de un
+  movimiento reales (con caché de 60 s por espacio). Nada de aquí mueve dinero.
 - `RoutedReader`: el `BeloReader` de la aplicación. Un espacio en modo real lee de belo; el resto, del simulador. La demo
   de Lucía y las cuentas sin vínculo nunca pasan por belo.
 - `ProposalStore`: el corte sobre cobros reales NO ejecuta: cada línea del reparto queda como PROPUESTA. El estado vive
@@ -22,10 +23,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
+from typing import Any
 
 from apoyo.domain import iso, parse_iso
 from apoyo.domain.sqlite_lock import LockedConnection
@@ -109,6 +111,7 @@ class RealBelo:
         self._moves: dict[str, _Cached] = {}
         self._moves_failed: dict[str, datetime] = {}
         self._balances: dict[str, tuple[datetime, list[Balance]]] = {}
+        self._reads: dict[tuple[str, str, str], tuple[datetime, Any]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
 
     # ------------------------------------------------------------------ modo
@@ -124,6 +127,8 @@ class RealBelo:
         self._moves.pop(space_id, None)
         self._moves_failed.pop(space_id, None)
         self._balances.pop(space_id, None)
+        for key in [k for k in self._reads if k[0] == space_id]:
+            del self._reads[key]
 
     # ------------------------------------------------------------------ movimientos
     async def movements(self, space_id: str, since: datetime) -> list[ProviderMovement]:
@@ -178,6 +183,35 @@ class RealBelo:
         out = [Balance("main", "USD", cents)]
         self._balances[space_id] = (now, out)
         return out
+
+    # ------------------------------------------------------------------ lectura ampliada (caché de 60 s por espacio)
+    async def _memo(self, space_id: str, tool: str, arg: str, load: Callable[[], Awaitable[Any]]) -> Any:
+        """Lo leído se reutiliza 60 s; un fallo (sin permiso incluido) no se guarda: la próxima apertura vuelve a intentar."""
+        now = self._clock()
+        key = (space_id, tool, arg)
+        hit = self._reads.get(key)
+        if hit and now - hit[0] < SYNC_TTL:
+            return hit[1]
+        value = await load()
+        self._reads[key] = (now, value)
+        return value
+
+    async def vault_yields(self, space_id: str) -> dict:
+        """Rendimiento real de las alcancías (`belo_get_vault`). Solo con vínculo; lanza si falta el permiso o belo falla."""
+        return await self._memo(space_id, "vault_yields", "", lambda: self.link.vault_yields(space_id))
+
+    async def contacts(self, space_id: str, search: str = "") -> list[dict]:
+        return await self._memo(space_id, "contacts", search.lower(), lambda: self.link.contacts(space_id, search))
+
+    async def contact(self, space_id: str, contact_id: str) -> dict:
+        return await self._memo(space_id, "contact", contact_id, lambda: self.link.contact(space_id, contact_id))
+
+    async def deposit_addresses(self, space_id: str) -> list[dict]:
+        return await self._memo(space_id, "deposit_addresses", "", lambda: self.link.deposit_addresses(space_id))
+
+    async def transaction(self, space_id: str, transaction_id: str) -> dict:
+        """Detalle y estado actual de un movimiento real. Caché corta: el estado cambia mientras se liquida."""
+        return await self._memo(space_id, "transaction", transaction_id, lambda: self.link.transaction(space_id, transaction_id))
 
 
 class RoutedReader:

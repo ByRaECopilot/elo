@@ -62,7 +62,8 @@ def test_el_lector_de_belo_no_tiene_herramientas_de_escritura():
     from apoyo.belo.mcp_link import READ_TOOLS
     from apoyo.belo_write.tools import ROLES
 
-    assert set(READ_TOOLS) == {"balances", "transactions", "vaults"}
+    assert set(READ_TOOLS) == {"balances", "transactions", "transaction", "vaults", "vault", "contacts", "contact",
+                              "deposit_addresses"}
     assert not set(READ_TOOLS) & set(ROLES)
 
 

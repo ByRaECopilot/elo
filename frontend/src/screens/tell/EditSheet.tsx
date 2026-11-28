@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Button } from "../../components/Button";
 import { Sheet } from "../../components/Sheet";
 
@@ -23,6 +23,7 @@ export function EditSheet({
   initial,
   onSave,
   onClose,
+  header,
 }: {
   open: boolean;
   title: string;
@@ -30,10 +31,17 @@ export function EditSheet({
   initial: Record<string, string>;
   onSave: (values: Record<string, string>) => void;
   onClose: () => void;
+  /** Contenido sobre los campos; recibe `fill` para rellenar varios campos de una vez (y limpiar sus errores). */
+  header?: (fill: (patch: Record<string, string>) => void, vals: Record<string, string>) => ReactNode;
 }) {
   const [vals, setVals] = useState(initial);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const changed = fields.some((f) => (vals[f.name] ?? "") !== (initial[f.name] ?? ""));
+
+  function fill(patch: Record<string, string>) {
+    setVals((v) => ({ ...v, ...patch }));
+    setErrors((e) => Object.fromEntries(Object.entries(e).filter(([k]) => !(k in patch))));
+  }
 
   function save() {
     const errs: Record<string, string> = {};
@@ -69,6 +77,7 @@ export function EditSheet({
           if (changed) save();
         }}
       >
+        {header?.(fill, vals)}
         {fields.map((f, n) => {
           const id = `f-${f.name}`;
           const common = {

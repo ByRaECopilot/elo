@@ -464,6 +464,21 @@ class VaultMoveService:
         await self._maybe_poll(move)
         return self._view(self.store.move(move_id))
 
+    async def poll_open(self) -> int:
+        """Sondea los movimientos abiertos del espacio habilitado, sin esperar a que alguien abra la web (lo llama el
+        scheduler en cada vuelta). Cada movimiento respeta su propia espera creciente y el tope de 24 h de `poll_wait_s`:
+        las vueltas del scheduler que caen antes de la espera no llaman a belo. Un fallo en uno no frena a los demás.
+        Devuelve cuántos movimientos revisó."""
+        if not self.cfg.enabled:
+            return 0
+        moves = self.store.moves(self.cfg.space_id)
+        for move in moves:
+            try:
+                await self._maybe_poll(move)
+            except Exception as exc:  # noqa: BLE001 — solo el tipo al log: nada del cuerpo ni del código
+                log.warning("vault_poll_failed type=%s", type(exc).__name__)
+        return len(moves)
+
     async def _maybe_poll(self, move) -> None:
         d = self._derive(move)
         if not d.started or not d.operation_ref:

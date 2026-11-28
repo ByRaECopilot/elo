@@ -54,7 +54,12 @@ export type Mandate = {
   signed_at: string;
   rules_plain: string[];
 };
-export type MandateDraft = { rules: Partial<MandateRules>; missing: string[]; warnings: string[] };
+/** Lo que el modelo sí pudo leer: cualquier monto, moneda, día o propósito puede faltar, y el nombre de la persona viaja como texto. */
+export type DraftRules = Partial<Omit<MandateRules, "obligations" | "support">> & {
+  obligations?: (Partial<MandateRules["obligations"][number]> & { label: string })[];
+  support?: (Partial<MandateRules["support"][number]> & { beneficiary_name?: string })[];
+};
+export type MandateDraft = { rules: DraftRules; missing: string[]; warnings: string[] };
 export type StoredDraft = { id: string; channel: "telegram"; created_at: string; draft: MandateDraft };
 export type MandateView = {
   mandate: Mandate | null;
@@ -73,6 +78,8 @@ export type NextCut = {
 };
 export type CollectionView = {
   movement_id: string;
+  /** Id del movimiento en belo (solo cobros reales): abre su detalle y estado actual. */
+  belo_ref?: string;
   amount: Money;
   payer_label: string | null;
   occurred_at: string;
@@ -224,7 +231,32 @@ export type Intent = {
 };
 
 /* 3.6 Estado */
-export type YieldView = { amount: Money; month: string; simulated: boolean; as_of: string; label: string };
+export type RealYieldVault = {
+  name: string;
+  currency: string | null;
+  rate: string | null;
+  balance: string | null;
+  earned_today: string | null;
+  earned_month: string | null;
+  earned_total: string | null;
+};
+/** Rendimiento real de las alcancías de belo (solo lectura). Los montos son strings decimales. */
+export type RealYield = {
+  status: "ok" | "no_vaults" | "missing_permission" | "unavailable";
+  vaults: RealYieldVault[];
+  total_month: string;
+  currency: string;
+  partial: boolean;
+};
+export type YieldView = {
+  amount: Money;
+  month: string;
+  simulated: boolean;
+  as_of: string;
+  label: string;
+  data_source?: DataSource;
+  real?: RealYield;
+};
 /** De dónde salen los datos de la cuenta: el simulador, o belo real (cuenta propia vinculada, solo lectura). */
 export type DataSource = "simulated" | "belo_real";
 export type AppState = {
@@ -349,6 +381,27 @@ export type BeloSummary =
       transactions: BeloTx[];
       vaults: BeloVault[];
     };
+
+/** Lecturas ampliadas de belo: un estado que la pantalla entiende sin excepciones. */
+export type BeloReadStatus = "ok" | "not_connected" | "reauth" | "missing_permission" | "unavailable";
+export type BeloContactAccount = { kind: DestinationKind; type_label: string; masked: string | null; address?: string };
+export type BeloContact = { id: string; name: string; accounts: BeloContactAccount[] };
+export type BeloContactsRead = { status: BeloReadStatus; contacts?: BeloContact[] };
+export type BeloContactRead = { status: BeloReadStatus; contact?: BeloContact };
+export type DepositAddress = { currency: string; network: string; address: string; memo: string | null };
+export type BeloDepositsRead = { status: BeloReadStatus; addresses?: DepositAddress[] };
+export type BeloTxDetail = {
+  id: string | null;
+  date: string | null;
+  type: string | null;
+  amount: string | null;
+  currency: string | null;
+  description: string | null;
+  counterparty: string | null;
+  status: "pending" | "success" | "failed" | "unknown";
+  status_label: string;
+};
+export type BeloTxRead = { status: BeloReadStatus; transaction?: BeloTxDetail };
 
 export type SessionKind = "demo" | "owner";
 export type SessionInfo = { space_id: string; csrf_token: string; kind: SessionKind };

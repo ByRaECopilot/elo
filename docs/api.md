@@ -195,6 +195,22 @@ Existe solo para espacios `owner` y solo si el servidor tiene una `BELO_TOKEN_KE
 | `GET /belo/callback?code&state` | Redirección `303` al panel con `?belo=ok` o `?belo=error`. No usa la cookie de sesión; lo liga el `state` más una cookie propia |
 | `GET /belo/summary` | `BeloSummary`: saldos, hasta 10 movimientos y alcancías. Si la conexión caducó, devuelve `{connected: false, reauth: true}` |
 | `POST /belo/disconnect` | Borra los tokens guardados |
+| `GET /belo/contacts?search=` | Contactos de belo (hasta 30; `search` filtra por nombre, máx. 60 caracteres): `{status, contacts: [{id, name, accounts: [{kind, type_label, masked}]}]}`. Nunca trae el número completo |
+| `GET /belo/contacts/{id}` | Un contacto con sus cuentas completas (`address`) para rellenar «Nueva persona». `Cache-Control: no-store`. 400 si el id trae caracteres fuera de `A-Za-z0-9_.:-` |
+| `GET /belo/deposit-addresses` | `{status, addresses: [{currency, network, address, memo}]}`: USDT y USDC, una por red |
+| `GET /belo/transactions/{id}` | `{status, transaction: {id, date, type, amount, currency, description, counterparty, status, status_label}}`. `status`: `pending`, `success`, `failed` o `unknown`; se lee de belo en cada apertura |
+
+Las cuatro lecturas nuevas responden siempre `200` con un `status` que la pantalla entiende sin excepciones:
+`ok`, `not_connected` (sin vínculo), `reauth` (hay que volver a conectar), `missing_permission` (el vínculo se
+hizo antes de pedir ese permiso: «Reconecta belo…») o `unavailable` (belo no respondió; no se guarda en
+caché). En la demo responden 404. Los montos son cadenas decimales; caché de 60 segundos por espacio.
+
+`YieldView` (en `GET /state` → `balances.goal.yield_month` y en `GET /summary` → `yield`) agrega, con belo
+vinculado, `data_source: "belo_real"` y `real: {status, vaults, total_month, currency, partial}`, donde `status`
+es `ok`, `no_vaults`, `missing_permission` o `unavailable` y cada alcancía trae `earned_today`,
+`earned_month` y `earned_total` como cadenas decimales. Sin vínculo (demo incluida) el rendimiento sigue siendo
+el simulado, sin `real`. Cada `CollectionView` de un cobro real trae además `belo_ref`, el id del movimiento en
+belo.
 
 Cupos por espacio: `connect` 10 y `summary` 30, cada uno en ventanas de 10 minutos.
 
@@ -259,6 +275,7 @@ Ventana deslizante en memoria, válida con un solo worker.
 | Invitaciones de Telegram | 10 por hora por sesión |
 | Texto libre por Telegram | 10 por hora por chat |
 | `/belo/connect` y `/belo/summary` | 10 y 30 cada 10 minutos por espacio |
+| `/belo/contacts`, `/belo/contacts/{id}`, `/belo/deposit-addresses`, `/belo/transactions/{id}` | 30, 60, 30 y 60 cada 10 minutos por espacio |
 | `/vault-moves`: alcancías, proponer y código | 30, 20 y 10 cada 10 minutos por espacio |
 
 La IP se guarda solo como hash con la sal de sesión. Detrás de Caddy, el backend toma la IP real del

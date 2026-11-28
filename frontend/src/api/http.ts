@@ -21,7 +21,11 @@ import type {
   MonthInSimple,
   NextCut,
   PeriodView,
+  BeloContactRead,
+  BeloContactsRead,
+  BeloDepositsRead,
   BeloSummary,
+  BeloTxRead,
   VaultMove,
   VaultMovesOverview,
   VaultOption,
@@ -283,6 +287,11 @@ export const httpApi: Api = {
   ownerInvite: () => call<TelegramInvite>("POST", "/telegram/owner-invite"),
   beloSummary: () => call<BeloSummary>("GET", "/belo/summary"),
   beloConnect: () => call<{ url: string }>("GET", "/belo/connect"),
+  beloContacts: (search) =>
+    call<BeloContactsRead>("GET", `/belo/contacts${search?.trim() ? `?search=${encodeURIComponent(search.trim())}` : ""}`),
+  beloContact: (id) => call<BeloContactRead>("GET", `/belo/contacts/${encodeURIComponent(id)}`),
+  beloDepositAddresses: () => call<BeloDepositsRead>("GET", "/belo/deposit-addresses"),
+  beloTransaction: (id) => call<BeloTxRead>("GET", `/belo/transactions/${encodeURIComponent(id)}`),
   beloDisconnect: async () => {
     await call("POST", "/belo/disconnect", {});
   },
