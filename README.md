@@ -1,5 +1,8 @@
 # Elo — El agente que administra tu belo
 
+[![CI](https://github.com/ByRaECopilot/elo/actions/workflows/ci.yml/badge.svg)](https://github.com/ByRaECopilot/elo/actions/workflows/ci.yml)
+[![Licencia: MIT](https://img.shields.io/badge/licencia-MIT-blue.svg)](LICENSE)
+
 Elo es un agente que reparte lo que cobras en belo según un plan que firmas una sola vez.
 Cada corte paga tus cuentas, apoya a tu familia, aparta tu reserva y ahorra lo que sobra.
 Cuando algo pasa el límite que fijaste, Elo no lo mueve sin ti: te avisa por Telegram.
@@ -184,6 +187,25 @@ Más de 600 tests: planificador y política, cortes y scheduler, guardián y con
 palabra secreta, gastos, autenticación, seguridad de la API, vínculo con belo y fronteras entre módulos.
 El frontend se valida con `npm run build` (incluye el chequeo de tipos de TypeScript).
 
+## Documentación
+
+La carpeta [`docs/`](docs/README.md) explica cómo está construido Elo para que puedas entenderlo, correrlo y
+continuarlo:
+
+| Documento | Contenido |
+|---|---|
+| [Arquitectura](docs/arquitectura.md) | Componentes, fronteras entre módulos y el recorrido de un corte de punta a punta |
+| [API](docs/api.md) | Endpoints, sesión, CSRF y errores |
+| [Datos](docs/datos.md) | Esquema, registro append-only y manejo del dinero |
+| [Seguridad](docs/seguridad.md) | Guardián, topes, kill switch, palabra secreta, OAuth y límites de frecuencia |
+| [Integración con belo (MCP)](docs/integracion-belo-mcp.md) | Solo lectura, vínculo por operador y el código por correo |
+| [Desarrollo local](docs/desarrollo-local.md) | Levantar el proyecto y correr los tests |
+| [Despliegue](docs/despliegue.md) | Variables, Docker + Caddy, respaldo y reversión |
+| [Decisiones](docs/decisiones.md) | Las decisiones clave y su porqué |
+| [Diseño](docs/diseno.md) | Tokens visuales y pantallas |
+
+Si quieres aportar, empieza por [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## Lo que viene
 
 - **Que Elo elija el instrumento del ahorro:** comparar las alcancías y rendimientos de belo y proponer
@@ -195,3 +217,7 @@ El frontend se valida con `npm run build` (incluye el chequeo de tipos de TypeSc
 
 Construido por Raúl Vergara con un equipo de agentes de IA (Claude Code). El diseño parte de trabajo
 previo propio del autor.
+
+## Licencia
+
+MIT. Consulta el archivo [LICENSE](LICENSE).

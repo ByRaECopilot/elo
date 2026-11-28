@@ -1,0 +1,238 @@
+# Seguridad
+
+Elo toca dinero y habla con un modelo de lenguaje, así que el diseño parte de dos premisas: **el modelo no
+es de fiar para decidir plata** y **todo lo que no se pueda comprobar falla cerrado**. Este documento
+describe qué protegemos, de quién y con qué controles. Cada control que dice «lo comprueba un test» está
+cubierto en `backend/tests`.
+
+## Qué protegemos
+
+| Activo | Amenaza principal |
+|---|---|
+| El dinero de la persona | Un pago a una cuenta ajena, un pago duplicado, superar los topes o un pago que no nace del plan |
+| La cuenta de un familiar | Que alguien intercepte el link de invitación y se haga pasar por él; que se cargue una cuenta equivocada |
+| El espacio de cada persona | Entrar al de otra: token falso, de otro proyecto, vencido o reusado |
+| La decisión de aprobar | Que la tome otro: un sitio ajeno, otro visitante, otro chat o el modelo |
+| El plan firmado | Que el modelo o un chat lo reescriba |
+| La palabra secreta | Que se filtre por logs, tablas o chat, o que se adivine |
+| Las claves | Fuga en el repositorio, en logs o en respuestas |
+| El presupuesto del modelo | Abuso de la demo o del bot |
+
+## Invariantes del diseño
+
+1. **El modelo nunca mueve dinero ni crea cuentas.** Los módulos del agente y del cliente LLM no alcanzan
+   al ejecutor ni a belo (lo comprueba un test sobre el árbol de sintaxis). El borrador que produce no trae
+   identificadores y no se aplica sin tu firma en el panel.
+2. **Nada externo dispara un pago.** Toda intención nace de un plan y todo plan de un corte. Un corte lo
+   dispara el calendario firmado o, en la demo, tu propia sesión. Ni un cobro, ni un mensaje, ni Telegram.
+3. **Toda ejecución pasa por la política dos veces**: al crear la intención y otra vez justo antes de
+   ejecutar, con el interruptor global, la pausa y la verificación del destino leídos de nuevo dentro de una
+   transacción exclusiva.
+4. **Los topes se calculan desde el registro**, nunca desde memoria.
+5. **Sin resultado no hay éxito ni fallo.** Una ejecución iniciada sin resultado queda `unknown` y cuenta
+   como dinero gastado.
+6. **Lo pendiente cuenta** contra los topes: un envío esperando tu OK ya está reservado.
+7. **Solo cuentas registradas por ti y confirmadas por el familiar.** Un apoyo hacia una cuenta pendiente,
+   retenida o reemplazada sale bloqueado.
+8. **Una ejecución por intención y un corte por instante**; un cobro se reparte una sola vez.
+9. **Registro append-only** con triggers de base de datos.
+10. **El mismo guardián para web y Telegram.** Hay una sola función para decidir aprobaciones; el canal solo
+    cambia cómo se autentica quien decide.
+
+## El guardián de tres estados
+
+`policy.evaluate` es una función pura: recibe la intención y el estado reconstruido del registro, evalúa
+**todas** las reglas y se queda con el peor resultado, con este orden de gravedad:
+
+`blocked` > `needs_approval` > `auto`
+
+| Resultado | Qué pasa |
+|---|---|
+| `auto` | Está dentro de lo que firmaste; se ejecuta |
+| `needs_approval` | Queda pendiente y reservado hasta que decidas; si el plazo vence, no se envía |
+| `blocked` | No se mueve nada, y la explicación dice qué regla lo frenó |
+
+Las reglas, de más general a más específica (el código de cada una es parte del contrato):
+
+| Regla | Resultado | Aplica a |
+|---|---|---|
+| `GLOBAL_KILL_SWITCH` | bloquea | todo |
+| `PAUSED` | bloquea | todo |
+| `INVALID_AMOUNT` | bloquea | todo |
+| `UNREGISTERED_DESTINATION` | bloquea | todo |
+| `DESTINATION_REPLACED` | bloquea | todo |
+| `DESTINATION_NOT_VERIFIED` | bloquea | apoyo |
+| `DESTINATION_HELD` | bloquea | apoyo |
+| `OBLIGATION_ALREADY_COVERED` | bloquea | pagos propios |
+| `OVER_PER_MOVE_CAP` | bloquea | apoyo |
+| `OVER_MONTHLY_SUPPORT_CAP` | bloquea | apoyo |
+| `BALANCE_UNKNOWN` | bloquea | todo |
+| `INSUFFICIENT_BALANCE` | bloquea | pagos propios |
+| `INSUFFICIENT_AFTER_OBLIGATIONS` | bloquea | apoyo y ahorro |
+| `FX_QUOTE_UNAVAILABLE` | bloquea | todo pago en otra moneda |
+| `NEEDS_APPROVAL_ABOVE_THRESHOLD` | pide aprobación | apoyo |
+| `WITHIN_MANDATE` | automático | todo, si ninguna otra se activó |
+
+Los pagos propios y el ahorro, dentro del plan, no pasan por el umbral de aprobación.
+
+### Topes
+
+- **Tope por movimiento** (`per_move_cap_minor`): un apoyo con un débito mayor se bloquea.
+- **Tope mensual de apoyo** (`support_cap_income_bps`): lo comprometido en el mes más el débito nuevo no
+  puede superar el porcentaje fijado sobre **lo cobrado y ya repartido** en el mes. El tope crece corte a
+  corte; antes del primer corte la pantalla lo muestra con el cobro esperado. El redondeo es hacia abajo.
+- **Saldo suficiente después de tus pagos propios:** el apoyo y el ahorro no pueden comerse lo que falta
+  para cubrir los pagos propios del mes.
+- **Umbral de aprobación** (`approval_threshold_minor`): un apoyo con débito por encima necesita tu OK.
+
+«Comprometido» incluye lo ya ejecutado, lo pendiente de aprobación, lo encolado y lo desconocido.
+
+### Kill switch y pausa
+
+- **Pausa por espacio:** la activas tú desde el panel (`POST /pause`). Un corte en pausa se registra como
+  `paused` y no mueve nada; decidir una aprobación en pausa responde 409.
+- **Kill switch global:** existe mientras esté presente el archivo configurado en `KILL_SWITCH_FILE`
+  (por defecto `KILL_SWITCH` en el directorio de datos). Crearlo detiene todo movimiento de todos los
+  espacios sin reiniciar; borrarlo lo reactiva. Se relee en cada evaluación y justo antes de ejecutar.
+
+### Fail-closed
+
+| Situación | Efecto |
+|---|---|
+| Saldo ilegible | `BALANCE_UNKNOWN`: no se mueve nada a ciegas |
+| Sin cotización utilizable | `FX_QUOTE_UNAVAILABLE` (la tasa fija de ejemplo solo existe con el simulador) |
+| Estado de verificación ausente | Se trata como pendiente |
+| Proveedor ambiguo | `unknown`: cuenta como gastado |
+| Telegram caído | No se avisa; nada se ejecuta por eso y la web muestra lo mismo |
+| Modelo caído | Borrador vacío; el reparto no depende del modelo |
+| Aprobación sin respuesta a tiempo | No se envía |
+| `PUBLIC_ORIGIN` vacío en producción | Todo `POST` falla |
+
+## Sesión, CSRF y aislamiento
+
+- Un espacio por visitante. Cookie `__Host-apoyo_sid` con `HttpOnly`, `Secure` y `SameSite=Strict` en
+  producción.
+- El token CSRF se deriva por HMAC del token de sesión, se compara en tiempo constante y viaja en el
+  encabezado `X-CSRF-Token`. Además, todo `POST` verifica que el `Origin` esté permitido.
+- Un recurso de otro espacio responde 404, nunca 403.
+- Cabeceras: Caddy agrega `nosniff`, `Referrer-Policy`, `X-Frame-Options: DENY` y HSTS (solo sobre HTTPS);
+  la aplicación suma `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`.
+- Los cuerpos están acotados a 16 KB, tanto en la aplicación como en Caddy.
+
+## Cuentas con Firebase
+
+| Amenaza | Control |
+|---|---|
+| ID token falso, de otro proyecto o vencido | Se verifica en el servidor: firma RS256 con los certificados públicos de Google, `aud` igual al proyecto, `iss` esperado, `exp`/`iat`, `sub` y `auth_time`. Un `alg` distinto de RS256 (incluido `none`), un `kid` desconocido o un token de más de 4096 caracteres dan 401 |
+| Google inalcanzable | Falla cerrado con 503; nunca se acepta un token sin verificar |
+| Login CSRF | `POST /session/firebase` exige `Origin` permitido y la cookie es `SameSite=Strict` |
+| Fuerza bruta | 30 intentos por IP y hora; las contraseñas nunca llegan al backend |
+| Dos espacios para una cuenta | `owner_uid` es único y el alta se serializa con un lock |
+| Datos personales | Solo `uid` y un nombre para saludar; el correo no se guarda y ningún token se registra |
+
+No se exige `email_verified`: el espacio se ata al `uid`, no al correo. La configuración web de Firebase
+(`apiKey` incluida) es pública por diseño; no es un secreto.
+
+## Palabra secreta
+
+Protege a tu familia de que alguien cambie una cuenta de destino sin que ellos lo sepan.
+
+1. **La acuerdas por llamada, nunca por mensaje.** La defines en el panel y debes declarar
+   `secret_shared_by_call: true`. El bot jamás te la pide.
+2. **El familiar la confirma por Telegram.** Hasta entonces la cuenta está pendiente y no recibe nada.
+3. **Solo se guarda un hash.** scrypt con `n=2^14`, `r=8`, `p=1`, `dklen=32` y una sal aleatoria de 16 bytes
+   **por ronda**. La comparación usa `hmac.compare_digest`. Ni la palabra ni la respuesta del familiar se
+   guardan en tablas, logs ni avisos, y no llegan al modelo. El bot intenta además borrar el mensaje del
+   familiar del chat.
+4. **Se normaliza antes de comparar:** NFKD, sin marcas diacríticas, `casefold` y espacios colapsados. Así un
+   acento o una mayúscula dicha por teléfono no cuenta como error. Es válida con 4 a 64 caracteres
+   normalizados y distinta del nombre del beneficiario.
+5. **Tres fallos en 24 horas retienen la cuenta** (`held`). La retención es pegajosa: solo sale con una
+   ronda nueva que abras tú o reemplazando la cuenta.
+6. **El texto de una ronda pendiente nunca llega al modelo.** Si el chat tiene una verificación abierta, el
+   mensaje es un intento y termina ahí, antes de cualquier llamada al LLM, incluso si el mismo chat es
+   dueño de otro espacio. Hay un test con un LLM falso que comprueba que no recibe ninguna llamada.
+7. **Nadie confirma su propia palabra.** Una invitación de familiar abierta por el dueño del espacio se
+   rechaza sin consumirse, y una de dueño abierta por un familiar ya vinculado, también.
+8. **El hash corre en un hilo** para no bloquear el servidor (scrypt es costoso).
+
+Riesgo aceptado: una palabra débil elegida por la persona, como el nombre de una mascota, la puede adivinar
+alguien cercano. Solo se rechaza la que coincide con el nombre del beneficiario.
+
+## Telegram
+
+| Amenaza | Control |
+|---|---|
+| Webhook falsificado | El secreto del encabezado se compara con `hmac.compare_digest`; si no coincide o el modo no es webhook, 404. El secreto admite 1 a 256 caracteres de `A-Za-z0-9_-` |
+| Reintentos | Cada `update_id` se procesa una sola vez (clave primaria) |
+| Chat que se hace pasar por el dueño | Solo vincula un `/start <token>` válido: un uso, 72 horas, se guarda su `sha256`. Solo chats privados. En un botón, `from.id` debe ser el del vínculo |
+| Botón de otro chat | El que decide debe ser el dueño vigente del espacio de esa aprobación; si no, respuesta genérica y no se decide nada |
+| Inyección de instrucciones por chat | Solo el texto del dueño sin ronda pendiente llega al modelo, delimitado como dato. La salida es un borrador sin identificadores que requiere tu firma. Los familiares y los chats sin vínculo nunca llegan al modelo |
+| Update gigante | Más de 16 KB con secreto válido: 200 sin procesar (un 413 haría reintentar sin fin) |
+| Abuso de costo | 10 mensajes libres por hora y por chat, más topes diarios globales (2000) y por espacio (40) de llamadas al LLM |
+| Fuga del token del bot | El transporte nunca registra URLs ni respuestas crudas, y el logger de `httpx` queda en `WARNING` |
+| Datos de las personas | Se guardan `telegram_user_id` y `chat_id`, nunca nombres de usuario ni el texto de los mensajes |
+
+Lo que el bot puede hacer está cerrado: vincular, proponer borradores, informar, decidir aprobaciones y
+recibir respuestas de verificación. Crear o cambiar cuentas, firmar el plan, disparar un corte o pausar no
+tienen camino desde Telegram.
+
+## OAuth con belo y tokens cifrados
+
+| Amenaza | Control |
+|---|---|
+| Robo de tokens en reposo | Se guardan **cifrados con Fernet**, con la llave `BELO_TOKEN_KEY` del entorno, en `belo_link.sqlite`. Sin llave válida la función queda apagada; nunca se guardan en claro. El `verifier` PKCE también va cifrado y el `state` solo como hash |
+| Tokens en el frontend o en logs | No salen del módulo `mcp_link`. Los errores del MCP se registran por tipo, sin cuerpo; las formas inesperadas, solo con nombres de campo |
+| Mover dinero por esta vía | No existe: los permisos pedidos son de lectura y el lector rechaza cualquier herramienta fuera de una lista cerrada de tres |
+| CSRF del callback (conectar el belo de la víctima al espacio del atacante) | `state` aleatorio de un solo uso (10 minutos) ligado en el servidor a un espacio, **más** una cookie propia puesta al pedir la conexión. Sin las dos, el código no se canjea |
+| Intercepción del código | PKCE con S256, `resource` fijado por los metadatos y cliente público (sin secreto) |
+| Endpoints falsos | Salen de los metadatos publicados, deben ser `https` y no se siguen redirecciones |
+| Cuenta ajena o demo | 404 si el espacio no es `owner`; cada espacio lee solo su vínculo |
+
+`BELO_TOKEN_KEY` es un secreto. Si se pierde o cambia, los vínculos guardados dejan de poder leerse y cada
+persona tiene que reconectar. Desconectar borra los tokens guardados; belo no publica un endpoint de
+revocación, así que el acceso se retira también desde la cuenta de belo.
+
+## Límites de frecuencia y abuso de la demo
+
+Los límites están en [api.md](api.md#límites-de-frecuencia). Además:
+
+- Las rutas `/demo/*` solo existen con el proveedor simulado; con otro responden 404.
+- `POST /demo/collection` y `POST /demo/beneficiary-reply` no aceptan texto libre salvo la palabra a probar.
+- El scheduler recorre siempre las cuentas propias y solo las demos con actividad en las últimas 12 horas.
+- La IP nunca se guarda: solo un hash con la sal de sesión. En producción esa sal es obligatoria y propia;
+  con la sal por defecto, la IP se podría recuperar por fuerza bruta, así que el backend se niega a arrancar.
+
+## Secretos
+
+Los valores no van al repositorio: viven en el entorno del servidor o en un gestor de secretos.
+
+| Secreto | Para qué |
+|---|---|
+| `SESSION_SALT` | Deriva el token CSRF y hashea las IP |
+| `DEEPSEEK_API_KEY` (o la clave del proveedor LLM elegido) | Llamadas al modelo |
+| `TELEGRAM_BOT_TOKEN` | API del bot |
+| `TELEGRAM_WEBHOOK_SECRET` | Autentica el webhook |
+| `BELO_TOKEN_KEY` | Cifra los tokens de belo |
+
+Con `TELEGRAM_MODE` distinto de `off` y sin su token (o sin el secreto del webhook en ese modo), el backend
+no arranca.
+
+## Riesgos aceptados
+
+Son decisiones conscientes, no omisiones:
+
+- Los límites y los locks viven en memoria: son válidos con **un** worker y no hay que escalar sin
+  reemplazarlos.
+- No hay cifrado en reposo del SQLite. Los datos de la demo son simulados; antes de operar con dinero real,
+  esto hay que revisarlo.
+- El cierre de sesión solo borra la cookie; una cookie copiada vale hasta que caduca (12 horas).
+- El umbral de aprobación es **por movimiento**. Con cortes frecuentes, un apoyo ya firmado puede salir en
+  varias partes bajo el umbral; el monto, el beneficiario y la cuenta verificada siguen siendo los firmados.
+- Un aviso de Telegram que falla no se reintenta; la web muestra lo mismo.
+- Un espacio demo vinculado a un Telegram real recibe avisos de dinero simulado, rotulados como tal.
+
+## Cómo reportar un problema de seguridad
+
+Escribe a la persona responsable del repositorio por un canal privado (la opción de reporte de
+vulnerabilidades de GitHub, si está activada) antes de abrir un issue público.
