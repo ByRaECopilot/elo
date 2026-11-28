@@ -17,7 +17,7 @@ from typing import Literal
 from apoyo.agent import choose_option
 from apoyo.config import Settings
 from apoyo.cuts import next_cut_at, obligations_due_at
-from apoyo.domain import MandateRules, Money, business_month, iso, parse_iso
+from apoyo.domain import MandateRules, Money, business_month, iso, month_bounds_utc, parse_iso
 from apoyo.domain.ports import Notifier, NullNotifier
 from apoyo.domain.types import Choice, FxRate, PlanMenu, PlannedMove
 from apoyo.guardian import Guardian
@@ -124,7 +124,7 @@ class Pipeline:
 
         if L.is_paused(space_id) or Path(self.settings.kill_switch_file).exists():      # 1. pausa
             return empty("paused")
-        await self.observer.sync(space_id)                                              # 2. observar
+        await self.observer.sync(space_id, fresh=True)                                  # 2. observar (belo real: sin caché)
         if mandate_row is None:                                                         # 3. mandato
             return empty("no_mandate")
         incomes = L.unplanned_incomes(space_id, until=scheduled_for)                    # 4. base
@@ -150,8 +150,23 @@ class Pipeline:
             intent_ids = [self._insert_intent(space_id, plan_id, mandate_id, month, move, now) for move in chosen.moves]
 
         report = CutReport(cut_id, "planned", None, plan_id, intent_ids)
+        if self.observer.is_real(space_id):
+            self._record_proposals(space_id, cut_id, intent_ids, month)                 # modo propuesta: nada se ejecuta
+            return report
         await self._settle(space_id, intent_ids)                                        # 7-9
         return report
+
+    def _record_proposals(self, space_id: str, cut_id: str, intent_ids: list[str], month: str) -> None:
+        """Con datos reales de belo el vínculo es de solo lectura: el reparto queda como propuestas y no pasa por la
+        evaluación ni por el ejecutor. Una propuesta vale hasta que termina el mes de negocio del corte."""
+        real = self.observer.real
+        assert real is not None
+        valid_until = parse_iso(month_bounds_utc(month, self.ledger.space(space_id)["timezone"])[1])
+        try:
+            real.proposals.add_cut(space_id, cut_id, [(i, valid_until) for i in intent_ids], self._clock())
+        except Exception as exc:
+            # el corte ya está registrado: las intenciones quedan sin evaluar (nada las ejecuta) y el error se ve en el log
+            log.exception("proposal_record_failed space=%s type=%s", space_id, type(exc).__name__)
 
     def _insert_intent(self, space_id: str, plan_id: str, mandate_id: str, month: str, move: PlannedMove,
                        now: datetime) -> str:

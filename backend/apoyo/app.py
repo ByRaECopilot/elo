@@ -17,7 +17,7 @@ from apoyo.agent.intents import categorize_expense, classify_message
 from apoyo.auth import FirebaseVerifier, IdentityVerifier
 from apoyo.api import install
 from apoyo.api.deps import Container
-from apoyo.belo import BeloOperator, BeloReader, SimulatedBelo
+from apoyo.belo import BeloOperator, BeloReader, ProposalStore, RealBelo, RoutedReader, SimulatedBelo
 from apoyo.belo.mcp_link import BeloLink, BeloOAuth, LinkStore, McpReader, SdkMcpReader, TokenCipher
 from apoyo.config import ConfigError, Settings
 from apoyo.demo import seed_owner_space, seed_persona
@@ -40,6 +40,7 @@ from apoyo.telegram import (
     TelegramNotifier,
     TelegramRuntime,
 )
+from apoyo.vault_moves import build_vault_moves
 from apoyo.views import AppViews
 from apoyo.verification import VerificationService
 
@@ -91,7 +92,8 @@ def build_container(settings: Settings, *, clock: Callable[[], datetime] | None 
                     invites: InviteIssuer | None = None, verifier: Verifier | None = None,
                     notifier: Notifier | None = None, telegram_api=None,
                     id_verifier: IdentityVerifier | None = None, belo_mcp_reader: McpReader | None = None,
-                    belo_http_factory: Callable[[], httpx.AsyncClient] | None = None) -> tuple[Container, Scheduler]:
+                    belo_http_factory: Callable[[], httpx.AsyncClient] | None = None,
+                    vault_writer=None, vault_balances=None) -> tuple[Container, Scheduler]:
     clock = clock or default_clock(settings)
     _ensure_dir(settings.db_path)
     guard_registry(settings, clock())
@@ -106,7 +108,17 @@ def build_container(settings: Settings, *, clock: Callable[[], datetime] | None 
         price_settings = settings if reader.provider == "simulated" else replace(settings, ars_static_fallback_rate=None)
         prices = BeloPublicPriceFeed(price_settings, clock, store=ledger)
     llm = llm or build_llm(settings)
-    observer = Observer(ledger, reader, settings, clock)
+    belo_link = build_belo_link(settings, clock, belo_mcp_reader, belo_http_factory)
+    real: RealBelo | None = None
+    if belo_link is not None:
+        # Con el vínculo, un espacio owner lee SUS datos reales de belo y el resto sigue con el simulador. Las propuestas
+        # de sus cortes viven en el archivo del vínculo y se superponen al estado de las intenciones.
+        proposals = ProposalStore(belo_link.store.conn)
+        real = RealBelo(belo_link, clock, lambda sid: ledger.has_provider_movements(sid, "mcp"), proposals)
+        ledger.status_overlay = proposals.overlay
+        if reader.provider == "simulated":
+            reader = RoutedReader(reader, real)
+    observer = Observer(ledger, reader, settings, clock, real)
     executor = Executor(ledger, operator, settings, clock)
 
     # Telegram: con TELEGRAM_MODE=off los puertos quedan en sus Null y no existe bot.
@@ -145,7 +157,6 @@ def build_container(settings: Settings, *, clock: Callable[[], datetime] | None 
         return await categorize_expense(llm, merchant, space_id)
 
     expenses = ExpenseService(ledger, prices, clock, notifier, categorize)
-    belo_link = build_belo_link(settings, clock, belo_mcp_reader, belo_http_factory)
 
     async def classify(text: str, space_id: str | None):
         return await classify_message(llm, text, space_id)
@@ -163,7 +174,9 @@ def build_container(settings: Settings, *, clock: Callable[[], datetime] | None 
                           telegram_health=runtime.status if runtime else (lambda: "off"),
                           llm_model=lambda: getattr(llm, "served_model", None) or settings.llm_model,
                           notifier=notifier, verifier=verifier, identity=id_verifier, seed_owner_space=seed_owner,
-                          expenses=expenses, belo_link=belo_link)
+                          expenses=expenses, belo_link=belo_link, real=real,
+                          vault_moves=build_vault_moves(settings, ledger, clock, belo_link, writer=vault_writer,
+                                                        balances=vault_balances))
     views.bind(container)
     return container, Scheduler(pipeline, ledger, settings, clock, expenses)
 

@@ -26,7 +26,7 @@ npm ci
 Los mismos comandos que ejecuta la integración continua:
 
 ```bash
-# backend: más de 600 tests, sin red ni claves
+# backend: más de 900 tests, sin red ni claves
 cd backend
 uv run pytest -q
 

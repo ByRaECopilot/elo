@@ -11,9 +11,10 @@ from .port import (
     ProviderMovement,
     RailInfo,
 )
+from .real import ProposalStore, RealBelo, RoutedReader
 from .simulated import SimulatedBelo
 
 __all__ = [
     "Balance", "BeloOperator", "BeloReader", "CardDeclined", "DemoControls", "DestinationRef", "GoalYield", "OperationReceipt", "Payment",
-    "ProviderMovement", "RailInfo", "SimulatedBelo",
+    "ProposalStore", "ProviderMovement", "RailInfo", "RealBelo", "RoutedReader", "SimulatedBelo",
 ]

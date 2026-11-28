@@ -1,18 +1,20 @@
 # Integración con belo (MCP)
 
 belo publica un servidor MCP (Model Context Protocol) con el que una aplicación puede leer una cuenta con
-permiso de la persona. Elo lo usa para mostrar tu saldo, tus movimientos y tus alcancías reales. Esta
-página cuenta qué hace, qué no hace y por qué está pensado así.
+permiso de la persona. Elo lo usa para mostrar tu saldo, tus movimientos y tus alcancías reales, para armar
+tu mes con datos reales y, apagada y sin probar todavía, para mover tu ahorro a una alcancía. Esta página
+cuenta qué hace, qué no hace y por qué está pensado así.
 
 ## Resumen honesto
 
 | Tema | Estado |
 |---|---|
 | Lectura real de saldo, movimientos y alcancías | Funciona y está verificada con una cuenta real |
+| «Tu mes con tu belo real» | Construido. En cuentas `owner` con belo vinculado, tus cobros y gastos reales alimentan el corte y «Tu mes». El corte corre en **modo propuesta**: no mueve dinero |
 | Conexión desde el navegador (OAuth) | Construida; espera a que belo habilite el dominio del sitio en su lista de redirecciones |
 | Vínculo por operador | Funciona hoy: un script en la máquina del operador completa el OAuth con un cliente en loopback |
-| Mover dinero por MCP | **No existe.** Ni el código ni los permisos pedidos lo permiten |
-| Dinero de la demo y de las cuentas propias en el reparto | Simulado, detrás del mismo puerto de lectura y operación |
+| Mover dinero por MCP (fase 2) | **Existe, está apagada por defecto y no se probó contra belo real.** Solo deposita el ahorro en una alcancía tuya; está construida y probada contra un adaptador falso |
+| Dinero de la demo | Simulado, detrás del mismo puerto de lectura y operación |
 
 ## Qué se conecta
 
@@ -25,23 +27,23 @@ página cuenta qué hace, qué no hace y por qué está pensado así.
 - **Solo cuentas propias.** Las rutas `/api/v1/belo/*` solo existen para espacios `owner`, y solo si el
   servidor tiene una `BELO_TOKEN_KEY` válida. En la demo responden 404.
 
-## Scopes y herramientas: solo lectura
+## Scopes y herramientas de lectura
 
-Elo pide exactamente estos permisos:
+Para leer, Elo pide exactamente estos permisos:
 
 ```
 account:read transactions:read vaults:read offline_access
 ```
 
 `offline_access` permite renovar el acceso sin pedirte que vuelvas a autorizar. Con esos permisos, el
-servidor de belo solo expone herramientas de lectura. De ellas, Elo llama únicamente a tres, y la lista
-está cerrada en el código (`READ_TOOLS` en `backend/apoyo/belo/mcp_link.py`); el lector rechaza cualquier
-otra aunque alguien la pidiera:
+servidor de belo solo expone herramientas de lectura. De ellas, Elo llama únicamente a tres, y la lista de
+lectura está cerrada en el código (`READ_TOOLS` en `backend/apoyo/belo/mcp_link.py`); el lector rechaza
+cualquier otra aunque alguien la pidiera:
 
 | Herramienta | Para qué |
 |---|---|
 | `belo_get_balances` | Saldo disponible por moneda |
-| `belo_list_transactions` | Historial de movimientos (Elo pide los últimos 10) |
+| `belo_list_transactions` | Historial de movimientos (Elo pide los últimos 10 para la tarjeta «Tu belo») |
 | `belo_list_vaults` | Alcancías y su rendimiento |
 
 Cosas que conviene saber de las respuestas:
@@ -53,6 +55,26 @@ Cosas que conviene saber de las respuestas:
   muestra lo que sí se pudo leer.
 - Un error de lectura se registra en el log del servidor por tipo de excepción, sin cuerpo ni tokens, y la
   persona ve un mensaje genérico.
+
+## Tu mes con tu belo real (modo propuesta)
+
+Una cuenta `owner` pasa a **modo real** cuando tiene belo vinculado, o cuando el registro ya guarda
+movimientos reales suyos (así, un vínculo que se pierde no la devuelve al simulador). En ese modo:
+
+- **Cobros y gastos reales.** Un ingreso en dólares desde el inicio del período (el último corte o, si aún
+  no hay cortes, el inicio del mes) cuenta como cobro por repartir. Lo que pagas con belo aparece como gasto
+  categorizado. Se leen movimientos hasta 62 días hacia atrás, con una caché de 60 segundos por espacio;
+  antes de cada corte se vuelve a leer sin caché. El saldo es la suma de USD, USDT y USDC disponibles, a 1:1.
+- **El corte propone, no ejecuta.** El corte reparte igual que siempre (pagos, familia, reserva, ahorro),
+  pero cada línea queda en estado `proposed`: no pasa por el ejecutor y nada sale de tu cuenta. Una
+  propuesta vale hasta que termina el mes de negocio del corte; después se ve como vencida.
+- **Todo está rotulado.** «Tu mes» marca las líneas como «(propuesta)» y la API lo dice con
+  `data_source: "belo_real"` y `proposal_mode: true` (ver [api.md](api.md)). La demo y las cuentas sin belo
+  siguen en `data_source: "simulated"`.
+- **Sin rendimiento inventado.** Con datos reales no se muestra el rendimiento del simulador.
+
+El estado de cada propuesta vive en `belo_link.sqlite`, junto al vínculo, y no en el registro principal
+(ver [datos.md](datos.md)).
 
 ## El flujo web
 
@@ -127,22 +149,115 @@ Detalles que importan:
   llave válida` (revisa el entorno) y `registro del cliente: HTTP 400` (belo rechazó la redirección; no
   cambies el puerto sin comprobarlo).
 
-## Mover dinero: el código por correo
+## Mover el ahorro a una alcancía (fase 2)
 
-En belo, cualquier operación que mueve dinero (una transferencia, un cambio) exige un **código que llega por
-correo a la persona**. Es una decisión de belo, y encaja con el principio de Elo: el agente propone y
-ordena, **tú decides**.
+**Estado: construida, apagada por defecto (`VAULT_MOVES_ENABLED=0`) y no probada contra belo real.** Todo lo
+que sigue está cubierto por tests contra un adaptador falso; nadie ha movido dinero real con ella. Lo que
+belo responde de verdad (nombres de herramientas, forma de las respuestas, si el código se escribe en Elo o
+se aprueba en la app de belo) se descubre en la primera prueba, y por eso el código admite las dos
+variantes.
 
-Lo que significa para el diseño:
+### Qué hace y qué no
 
-- Hoy Elo **no ejecuta nada real**. El ejecutor opera sobre el simulador.
-- Para repartir de verdad, cada movimiento tendría que pasar por esa confirmación humana. Elo no
-  tiene acceso a ese correo y tampoco debe buscar la forma de esquivar el paso.
-- El guardián, los topes y la aprobación siguen siendo la primera línea de defensa; el código de belo sería
-  la segunda, fuera del alcance de Elo.
-- Una futura integración de escritura necesitaría permisos adicionales, una decisión de diseño nueva y
-  pruebas con dinero real. No debería hacerse sin revisar [seguridad.md](seguridad.md) y los riesgos
-  aceptados.
+- Lleva el **ahorro** de un corte a **una alcancía tuya** en USDT o USDC. Es la única operación de
+  escritura: un depósito a una alcancía propia. No hay transferencias a terceros, ni swaps, ni retiros.
+- Solo existe para **un** espacio `owner`, el de `VAULT_MOVES_SPACE_ID`. Para cualquier otro (y para la
+  demo), `/api/v1/vault-moves` responde 404, igual que con el flag apagado.
+- Solo se mueven ahorros **nuevos**: posteriores al momento en que se vinculó la escritura. Cada ahorro
+  mueve dinero una sola vez. La fuente puede ser un ahorro ejecutado (simulado) o una propuesta del corte
+  sobre tu belo real.
+- La tarjeta «Tu ahorro a tu alcancía» está en la Actividad de la cuenta `owner`.
+
+### El camino de un movimiento
+
+```mermaid
+sequenceDiagram
+    participant P as Persona (web)
+    participant E as Elo (servicio)
+    participant B as belo (MCP)
+    P->>E: fija la alcancía de destino
+    P->>E: propone mover un ahorro
+    E->>E: política (etapa «proposal») y hash de la propuesta; vale 15 min
+    P->>E: firma 1: aprueba ese hash exacto
+    E->>E: política (etapa «pre_initiate»), decisión y start en una transacción
+    E->>B: UNA llamada de depósito (clave de idempotencia)
+    B-->>P: código por correo
+    P->>E: firma 2: escribe el código (variante A)
+    E->>B: confirma con el código
+    E->>B: sondea el estado hasta que belo cierre
+    E->>B: lee la alcancía y concilia
+```
+
+1. **Fijar la alcancía.** Elo lee tus alcancías (solo USDT y USDC) y tú fijas una. Cada fijación queda
+   registrada con la sesión que la hizo. Si la cambias después de proponer, la aprobación falla con
+   `PROPOSAL_CHANGED`.
+2. **Proponer.** La política evalúa y, si pasa, queda una propuesta con su `proposal_sha256` (espacio,
+   ahorro de origen, alcancía, moneda, montos, «primera vez» y versión de la política). Vence a los 15
+   minutos.
+3. **Firma 1, la tuya en la web.** Apruebas el hash exacto que viste. Nada de este camino lo dispara el
+   modelo, Telegram ni un agente.
+4. **Inicio.** En una sola transacción exclusiva se vuelve a evaluar la política con lecturas frescas de
+   belo (alcancía y saldo), y se registran la decisión, el veredicto y el inicio. Desde aquí el movimiento
+   ya cuenta como gastado.
+5. **Depósito.** Una sola llamada a belo, con la clave `elo-<id del movimiento>` y un plazo de 60
+   segundos.
+6. **Firma 2, el código de belo.** En la **variante A**, belo manda un código a tu correo y lo escribes en
+   Elo (de 4 a 10 dígitos, 3 intentos, ventana de 10 minutos por defecto). En la **variante B**, apruebas en
+   la app de belo y Elo solo consulta. El código pasa por memoria hacia belo y no se guarda ni se registra.
+7. **Cierre y conciliación.** Solo belo cierra un movimiento: `succeeded` o `failed` salen del estado que
+   belo informa. Tras un éxito, Elo vuelve a leer la alcancía: debe haber subido al menos el monto movido
+   (`reconciled`). Si no (`mismatch`), pausa los movimientos reales del espacio hasta que un operador
+   revise.
+
+Mientras un movimiento sigue abierto, Elo lo sondea con espera creciente: cada 10 segundos los primeros 10
+minutos, cada minuto hasta la hora y cada 10 minutos hasta las 24 horas. Pasado ese plazo solo lo resuelve
+un operador.
+
+La persona ve cuatro estados: **pendiente**, **confirmado**, **fallido** y **en revisión** (belo no
+confirmó ni rechazó). Los estados internos están en [api.md](api.md).
+
+### Guardas
+
+El detalle está en [seguridad.md](seguridad.md#escritura-en-belo-mover-el-ahorro-a-una-alcancía). En corto:
+lista blanca de herramientas con hash del esquema, permisos mínimos, topes por operación, por día y por
+mes, primera vez de 1.00, una escritura nunca se reintenta, lo desconocido cuenta como gastado, llave de
+cifrado aparte, firmante aislado por tests de imports y conciliación contra belo.
+
+### Vincular y encender (operador)
+
+1. En tu máquina, `deploy/belo-write-local.py --list-tools` hace el OAuth en loopback pidiendo **solo**
+   `vaults:read vaults:write` (sin `offline_access`) y lista las herramientas que belo ofrece, con el hash
+   de su esquema. Con eso se arma `BELO_WRITE_TOOLS`.
+2. El mismo script entrega el token al servidor (`--space-id`); allí,
+   `python -m apoyo.vault_moves.operator import-write --space-id <id>` lo recibe por entrada estándar y lo
+   guarda cifrado con `BELO_WRITE_TOKEN_KEY`. Si el permiso trae algo fuera de ese conjunto, lo rechaza y
+   deja constancia.
+3. El token **no se renueva**: dura lo que dura y se reconecta.
+4. Con `VAULT_MOVES_ENABLED=1`, `VAULT_MOVES_SPACE_ID`, `BELO_WRITE_TOKEN_KEY`, `BELO_WRITE_TOOLS` y los
+   topes configurados, el backend habilita la función. Los topes por operación, día y mes valen 0 por
+   defecto: sin ellos, no se mueve nada.
+
+El mismo comando de operador tiene `moves` (lista el estado de cada movimiento), `pause` (pausa o reanuda los
+movimientos del espacio) y `resolve` (cierra a mano un movimiento en estado `unknown` después de mirar la
+app de belo; queda auditado).
+
+### Lo que falta
+
+- Probarla contra belo real: la primera operación, con el tope de la primera vez, y confirmar cuál de las
+  dos variantes del código usa belo.
+- Hasta entonces, no la enciendas con dinero que te importe. No debería cambiarse sin revisar
+  [seguridad.md](seguridad.md) y los riesgos aceptados.
+
+## El código por correo
+
+En belo, cualquier operación que mueve dinero exige un **código que llega por correo a la persona**. Es una
+decisión de belo y encaja con el principio de Elo: el agente propone y ordena, **tú decides**.
+
+- El corte sobre tu belo real solo propone. El ejecutor sigue operando sobre el simulador.
+- Para el movimiento a una alcancía, ese código es la segunda firma, después de la tuya en la web. Elo no
+  tiene acceso a ese correo y tampoco busca la forma de esquivar el paso.
+- El guardián, los topes y tu aprobación son la primera línea de defensa; el código de belo es la segunda,
+  fuera del alcance de Elo.
 
 ## Variables y archivos
 
@@ -151,6 +266,14 @@ Lo que significa para el diseño:
 | `BELO_TOKEN_KEY` | Llave Fernet (32 bytes en base64 url-safe). Vacía apaga la función. Se genera con `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
 | `PUBLIC_ORIGIN` | De aquí sale la redirección del flujo web: `{PUBLIC_ORIGIN}/api/v1/belo/callback` |
 | `APOYO_BELO_LINK_DB_PATH` | Ruta de `belo_link.sqlite`; por defecto, dentro del directorio de datos |
+| `VAULT_MOVES_ENABLED` | `0` por defecto. Con `1` exige las tres siguientes; si falta alguna, el backend no arranca |
+| `VAULT_MOVES_SPACE_ID` | El único espacio `owner` habilitado |
+| `BELO_WRITE_TOKEN_KEY` | Llave Fernet **distinta** de `BELO_TOKEN_KEY`; cifra el token de escritura. Es un secreto |
+| `BELO_WRITE_TOOLS` | JSON con los nombres de las herramientas y el hash de su esquema; sale de `--list-tools` |
+| `VAULT_FIRST_TIME_CAP` y `VAULT_FIRST_TIME_COUNT` | Tope de la primera vez (1.00 por defecto) y cuántos movimientos conciliados cuentan como «primera vez» (1) |
+| `VAULT_PER_MOVE_CAP`, `VAULT_DAILY_CAP`, `VAULT_MONTHLY_CAP` | Topes por operación, por 24 horas móviles y por mes. Vacío vale 0: no se mueve nada |
+| `VAULT_MOVE_CODE_WINDOW_MIN` | Minutos para escribir el código (10) |
+| `APOYO_BELO_MOVES_DB_PATH` | Ruta de `belo_moves.sqlite`; solo se abre con la función encendida |
 
-Si cambias o pierdes `BELO_TOKEN_KEY`, los vínculos existentes dejan de poder leerse y cada persona tiene
-que reconectar.
+Si cambias o pierdes `BELO_TOKEN_KEY`, los vínculos de lectura existentes dejan de poder leerse y cada
+persona tiene que reconectar. Lo mismo vale para `BELO_WRITE_TOKEN_KEY` con el vínculo de escritura.

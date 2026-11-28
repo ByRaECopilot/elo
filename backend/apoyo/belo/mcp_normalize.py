@@ -7,8 +7,10 @@ de campo; lo que no reconoce se omite (jamás se inventa un dato).
 
 from __future__ import annotations
 
+import re
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from decimal import Decimal, InvalidOperation, localcontext
+from decimal import ROUND_DOWN, Decimal, InvalidOperation, localcontext
 from typing import Any
 
 ALWAYS_SHOWN = ("USD", "USDC", "USDT")        # se listan aunque estén en 0
@@ -161,3 +163,133 @@ def vaults(payload: Any) -> list[dict]:
             "rate": _rate(item),
         })
     return out
+
+
+# ---------------------------------------------------------------------------------------------------- movimientos reales
+# Lectura de la actividad de la cuenta para el reparto (cobros) y los gastos. A diferencia de `transactions()` (que solo
+# muestra), aquí cada movimiento se CLASIFICA y los de un tipo que no conocemos se ignoran (nunca se adivinan): el
+# llamador recibe sus nombres para registrarlos en el log, sin ningún otro dato del movimiento.
+DOLLAR_CURRENCIES = ("USD", "USDT", "USDC")            # dólares digitales: se cuentan 1 a 1 como USD
+TRACKED_CURRENCIES = ("USD", "ARS", "PEN")             # lo que el registro sabe guardar y convertir
+_IN_TYPES = frozenset({"deposit", "deposits", "cash_in", "top_up", "topup", "incoming_transfer", "transfer_in",
+                       "transfer_received", "received_transfer", "incoming", "income", "receive", "received"})
+_OUT_TYPES = frozenset({"payment", "payments", "purchase", "purchases", "card_purchase", "card_payment",
+                        "bill_payment", "expense"})
+_AMBIGUOUS_TYPES = frozenset({"transfer", "transfers"})        # el sentido sale de otro campo
+_IN_WORDS = frozenset({"in", "incoming", "inbound", "credit", "received", "deposit"})
+_OUT_WORDS = frozenset({"out", "outgoing", "outbound", "debit", "sent", "withdrawal"})
+_DONE_STATUS = frozenset({"success", "succeeded", "completed", "complete", "confirmed", "settled", "done", "paid"})
+_TYPE_KEYS = ("type", "kind", "operationType", "operation_type", "category")
+_DIRECTION_KEYS = ("direction", "flow", "side")
+_STATUS_KEYS = ("status", "state")
+_DATE_KEYS = ("createdAt", "created_at", "date", "timestamp", "occurredAt", "occurred_at", "updatedAt")
+MAX_TYPE_NAME = 40
+
+
+@dataclass(frozen=True)
+class RealMovement:
+    id: str
+    occurred_at: datetime
+    direction: str                  # "in" | "out"
+    kind: str                       # tipo normalizado: deposit, transfer_in, payment...
+    amount_minor: int               # centavos de `currency`
+    currency: str                   # USD (incluye USDT/USDC), ARS o PEN
+    counterparty: str | None
+    description: str | None
+    raw_currency: str               # la moneda tal cual llegó (para el log y el registro crudo)
+
+
+@dataclass
+class MovementBatch:
+    movements: list[RealMovement] = field(default_factory=list)
+    unknown_types: set[str] = field(default_factory=set)
+    ignored_currencies: set[str] = field(default_factory=set)
+    seen_ids: set[str] = field(default_factory=set)       # todos los ids de la página (paginar sin repetir)
+
+
+def _type_name(raw: Any) -> str:
+    """Nombre de tipo normalizado (minúsculas, `_`), acotado: es lo único del movimiento que va al log."""
+    text = re.sub(r"[\s\-./]+", "_", str(raw).strip().lower())
+    return "".join(ch for ch in text if ch.isalnum() or ch == "_")[:MAX_TYPE_NAME]
+
+
+def _moment(raw: Any) -> datetime | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, Decimal, float)):
+        secs = float(raw) / 1000 if raw > 10_000_000_000 else float(raw)
+        try:
+            return datetime.fromtimestamp(secs, UTC)
+        except (OverflowError, OSError, ValueError):
+            return None
+    try:
+        parsed = datetime.fromisoformat(str(raw).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _counterparty(item: dict) -> str | None:
+    cp = _first(item, ("counterpartyName", "counterparty", "merchant", "contact", "recipient", "sender"))
+    if isinstance(cp, dict):
+        cp = _first(cp, ("name", "label", "alias"))
+    return " ".join(str(cp).split())[:80] if cp is not None else None
+
+
+def _direction(kind: str, item: dict) -> str | None:
+    if kind in _IN_TYPES:
+        return "in"
+    if kind in _OUT_TYPES:
+        return "out"
+    if kind in _AMBIGUOUS_TYPES:
+        word = _first(item, _DIRECTION_KEYS)
+        word = _type_name(word) if word is not None else ""
+        return "in" if word in _IN_WORDS else "out" if word in _OUT_WORDS else None
+    return None
+
+
+def _cents(amount: Decimal) -> int:
+    return int((abs(amount) * 100).to_integral_value(rounding=ROUND_DOWN))
+
+
+def movements(payload: Any) -> MovementBatch:
+    """Movimientos de una página de `belo_list_transactions`, listos para el registro.
+
+    Entran: depósitos y transferencias recibidas («in»), y pagos y compras («out»), terminados con éxito (sin estado, o
+    uno final). Quedan fuera sin ruido: lo pendiente o fallido (entra cuando se confirme), las transferencias enviadas y
+    las monedas que el registro no maneja. Un TIPO desconocido se ignora y su nombre queda en `unknown_types`."""
+    batch = MovementBatch()
+    for item in _records(payload):
+        ident = _first(item, ("id", "transactionId", "txId", "uuid"))
+        if ident is None:
+            continue
+        ident = str(ident)[:120]
+        batch.seen_ids.add(ident)
+        status = _first(item, _STATUS_KEYS)
+        if status is not None and _type_name(status) not in _DONE_STATUS:
+            continue
+        raw_kind = _first(item, _TYPE_KEYS)
+        kind = _type_name(raw_kind) if raw_kind is not None else ""
+        direction = _direction(kind, item)
+        if direction is None:
+            batch.unknown_types.add(kind or "sin_tipo")
+            continue
+        if kind in _AMBIGUOUS_TYPES and direction == "out":
+            continue                                    # transferencia enviada: no es un gasto ni un cobro
+        amount, inner_cur = _money_of(_first(item, ("amount", "value", "total", "sourceAmount")))
+        raw_currency = _currency(item) or inner_cur
+        when = _moment(_first(item, _DATE_KEYS))
+        if amount is None or raw_currency is None or when is None:
+            continue
+        currency = "USD" if raw_currency in DOLLAR_CURRENCIES else raw_currency
+        if currency not in TRACKED_CURRENCIES:
+            batch.ignored_currencies.add(raw_currency[:10])
+            continue
+        minor = _cents(amount)
+        if minor <= 0:
+            continue
+        batch.movements.append(RealMovement(
+            id=ident, occurred_at=when, direction=direction, kind="transfer_in" if kind in _AMBIGUOUS_TYPES else kind,
+            amount_minor=minor, currency=currency, counterparty=_counterparty(item), description=_describe(item),
+            raw_currency=raw_currency))
+    return batch

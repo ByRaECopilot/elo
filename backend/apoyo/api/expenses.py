@@ -16,6 +16,7 @@ from apoyo.domain.expenses import CATEGORIES
 from apoyo.expenses import KEEP
 
 from .deps import ApiError, SessionCtx, container_of, require_session, require_session_csrf
+from .presenter import Presenter
 from .expense_view import breakdown, categories_json, expense_json, total_usd
 
 router = APIRouter(prefix="/api/v1")
@@ -36,6 +37,7 @@ async def list_expenses(request: Request, month: str | None = None, ctx: Session
         month = business_month(c.clock(), tz)
     elif not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
         raise ApiError(422, "VALIDATION_ERROR", "El mes debe ser YYYY-MM.", [{"path": "month", "code": "invalid"}])
+    await Presenter(c).refresh_real(ctx.space_id)
     rows = c.ledger.expenses.month(ctx.space_id, month, tz)
     return {"month": month, "expenses": [expense_json(r, tz) for r in rows], "total": Money(total_usd(rows), "USD").to_dict(),
             "by_category": breakdown(rows), "categories": categories_json()}
@@ -58,7 +60,7 @@ async def demo_card_purchase(request: Request, ctx: SessionCtx = Depends(require
     más de la lista de la demo) y el agente lo categoriza en el acto. Necesita saldo, como una tarjeta de verdad."""
     c = container_of(request)
     c.limiter.hit(f"demo:{ctx.session_id}", c.settings.demo_rate_per_10min, 600)
-    if c.controls is None or c.reader.provider != "simulated":
+    if c.controls is None or c.reader.provider != "simulated" or (c.real is not None and c.real.active(ctx.space_id)):
         raise ApiError(404, "NOT_FOUND", "No disponible.")
     n = c.ledger.expenses.count_with_prefix(ctx.space_id, f"card-{ctx.space_id}-")
     merchant, amount = DEMO_CARD_PURCHASES[n % len(DEMO_CARD_PURCHASES)]

@@ -17,8 +17,8 @@ cada movimiento de dinero. Todo lo que mueve plata queda en un registro que solo
 | [arquitectura.md](arquitectura.md) | Componentes, fronteras entre módulos, el recorrido de un corte de punta a punta y un diagrama |
 | [api.md](api.md) | Endpoints, sesión, CSRF, formato de errores y límites |
 | [datos.md](datos.md) | Esquema del registro, por qué es append-only y cómo se maneja el dinero con enteros y `Decimal` |
-| [seguridad.md](seguridad.md) | Guardián de tres estados, topes, kill switch, palabra secreta, OAuth con belo, rate limit |
-| [integracion-belo-mcp.md](integracion-belo-mcp.md) | Cómo se conecta Elo con belo: scopes, solo lectura, vínculo por operador y el código por correo |
+| [seguridad.md](seguridad.md) | Guardián de tres estados, topes, kill switch, palabra secreta, OAuth con belo, guardas de la escritura en belo, rate limit |
+| [integracion-belo-mcp.md](integracion-belo-mcp.md) | Cómo se conecta Elo con belo: lectura real, modo propuesta, mover el ahorro a una alcancía (apagado), vínculo por operador y el código por correo |
 | [desarrollo-local.md](desarrollo-local.md) | Levantar backend y frontend, correr los tests y el stack completo con Docker |
 | [despliegue.md](despliegue.md) | Variables de entorno, Docker + Caddy, respaldo y reversión |
 | [decisiones.md](decisiones.md) | Las decisiones de diseño más importantes y la razón de cada una |
@@ -35,10 +35,12 @@ cada movimiento de dinero. Todo lo que mueve plata queda en un registro que solo
 
 ## Estado del proyecto, sin adornos
 
-- El dinero que mueve la app es **simulado**, también en las cuentas propias. La integración real con
-  belo es de **solo lectura** (saldos, movimientos y alcancías).
-- Mover dinero real exigiría que cada operación pase por el código que belo envía por correo a la
-  persona. Esa parte no está construida; ver [integracion-belo-mcp.md](integracion-belo-mcp.md).
+- El dinero que reparte el corte es **simulado** en la demo. En una cuenta propia con belo vinculado, el
+  corte usa tus cobros y gastos reales pero solo **propone**: no mueve dinero.
+- La lectura real de belo (saldos, movimientos y alcancías) funciona y está verificada.
+- Mover el ahorro a una alcancía propia **está construido pero apagado por defecto y no se probó contra
+  belo real**: lo cubren tests con un adaptador falso. Cada operación exige tu aprobación en la web y el
+  código que belo envía por correo; ver [integracion-belo-mcp.md](integracion-belo-mcp.md).
 - Los límites de frecuencia y los bloqueos por espacio viven en memoria del proceso, así que el backend
   corre con **un solo worker**. Es una restricción consciente, explicada en [decisiones.md](decisiones.md).
 

@@ -6,6 +6,7 @@ import { useSecondsLeft } from "../components/Countdown";
 import { EmptyState, ErrorState, Notice } from "../components/feedback";
 import { GuideStrip } from "../components/Narrator";
 import { PageHeader, Screen } from "../components/Shell";
+import { VaultMoveCard } from "../components/VaultMoveCard";
 import { mmss } from "../lib/format";
 import { useReducedMotion } from "../lib/useReducedMotion";
 import { useRouter } from "../router";
@@ -160,6 +161,8 @@ export function ActivityScreen() {
       )}
 
       {plan && <CutHeader cut={plan} fresh={cutFresh} shown={shown} bufferShown={bufferShown} />}
+
+      <VaultMoveCard />
 
       <div aria-live="polite" className="space-y-3">
         {rows.map((r) => {

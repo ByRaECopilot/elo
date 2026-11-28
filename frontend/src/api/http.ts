@@ -22,6 +22,9 @@ import type {
   NextCut,
   PeriodView,
   BeloSummary,
+  VaultMove,
+  VaultMovesOverview,
+  VaultOption,
   SessionInfo,
   SessionKind,
   TelegramInvite,
@@ -285,4 +288,13 @@ export const httpApi: Api = {
   },
   saveMandate: (body: { base_version: number; rules: MandateRules; acknowledged_warnings: string[] }) =>
     call<Mandate>("POST", "/mandate", body),
+  vaultMoves: () => call<VaultMovesOverview>("GET", "/vault-moves"),
+  vaultMoveVaults: async () => (await call<{ vaults: VaultOption[] }>("GET", "/vault-moves/vaults")).vaults,
+  vaultMovePin: async (vaultRef: string) =>
+    (await call<{ vaults: VaultOption[] }>("POST", "/vault-moves/vaults/pin", { vault_ref: vaultRef })).vaults,
+  vaultMovePropose: (sourceIntentId: string) => call<VaultMove>("POST", "/vault-moves", { source_intent_id: sourceIntentId }),
+  vaultMoveDecide: (id: string, decision: "approve" | "reject", proposalSha256: string) =>
+    call<VaultMove>("POST", `/vault-moves/${encodeURIComponent(id)}/decision`, { decision, proposal_sha256: proposalSha256 }),
+  vaultMoveCode: (id: string, code: string) => call<VaultMove>("POST", `/vault-moves/${encodeURIComponent(id)}/code`, { code }),
+  vaultMove: (id: string) => call<VaultMove>("GET", `/vault-moves/${encodeURIComponent(id)}`),
 };

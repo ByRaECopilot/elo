@@ -42,7 +42,8 @@ se le olvida, o el dinero se va antes de tiempo.
    destinatario confirma, por Telegram, la palabra que acordaron por llamada. Así nadie desvía el apoyo
    cambiando una cuenta. La palabra se guarda solo como hash (scrypt) y nunca llega al modelo de lenguaje.
 5. **«Tu mes, en simple».** Cuánto entró, a dónde fue y cuánto le queda libre. Sus compras con la tarjeta
-   de belo aparecen solas, categorizadas por el agente; si una no se reconoce, Elo pregunta.
+   de belo aparecen solas, categorizadas por el agente; si una no se reconoce, Elo pregunta. En una cuenta
+   propia con tu belo vinculado, lo que cobras y gastas de verdad alimenta este resumen.
 
 Comandos del bot para quien usa el espacio: `/plan`, `/corte`, `/mes` y `/ayuda`.
 
@@ -72,17 +73,28 @@ depende del modelo.
 Lo que funciona hoy y lo que no, sin adornos:
 
 - **Lectura real.** Elo se conecta por OAuth (PKCE y registro dinámico de cliente) al MCP de belo en
-  `https://b2b.belo.app/mcp`, en **solo lectura**: saldos (`belo_get_balances`), movimientos
-  (`belo_list_transactions`) y alcancías (`belo_list_vaults`). La lista de herramientas está cerrada en el
-  código. La lectura real se verificó en producción el 28 de noviembre a las 09:31 con la cuenta del
-  autor; se ve en la tarjeta «Tu belo» del Panel, solo para cuentas propias (no en la demo).
+  `https://b2b.belo.app/mcp`: saldos (`belo_get_balances`), movimientos (`belo_list_transactions`) y
+  alcancías (`belo_list_vaults`). La lista de herramientas de lectura está cerrada en el código. La lectura
+  real se verificó en producción el 28 de noviembre a las 09:31 con la cuenta del autor; se ve en la
+  tarjeta «Tu belo» del Panel, solo para cuentas propias (no en la demo).
+- **«Tu mes con tu belo real» (modo propuesta).** En una cuenta propia con belo vinculado, tus cobros y
+  gastos reales alimentan el corte y «Tu mes». El corte reparte sobre esos datos, pero **no mueve dinero**:
+  cada línea queda como *propuesta* (vale hasta que termina el mes) y las pantallas lo rotulan así. La
+  demo de Lucía sigue siendo simulada.
+- **Mover el ahorro a una alcancía: construido, apagado y sin probar contra belo real.** La fase 2 permite
+  llevar el ahorro de un corte a una alcancía propia tuya en USDT o USDC, con tu doble confirmación y el
+  código que belo manda a tu correo. Está **apagada por defecto** (`VAULT_MOVES_ENABLED=0`), lleva guardas
+  duras (lista blanca de herramientas con hash del esquema, permisos mínimos, topes, primera vez de 1.00,
+  nunca reintenta una escritura, lo incierto cuenta como gastado, llave aparte, conciliación) y está
+  probada **solo contra un adaptador falso**: todavía no movió un centavo en belo real. Detalle en
+  [integración con belo](docs/integracion-belo-mcp.md) y [seguridad](docs/seguridad.md).
 - **La conexión web espera a belo.** Para el flujo desde el navegador, belo debe agregar nuestro dominio a
   su lista de redirects permitidos; mientras tanto responde `invalid_redirect_uri` y la app lo muestra como
   «sitio no habilitado». Por ahora la cuenta se vincula **por operador**, con un cliente OAuth en loopback
   (`deploy/belo-link-local.py`); los tokens se guardan cifrados (Fernet) en el servidor y nunca se
   imprimen. Cuando belo habilite el dominio, el flujo web funciona sin cambios.
 - **Mover dinero pide al usuario.** En belo, toda operación que mueve dinero exige un código que llega por
-  correo a la persona. Encaja con el principio de Elo: el agente propone y ordena, **tú decides**.
+  correo a la persona. Elo no lo esquiva ni lo ve: el agente propone y ordena, **tú decides**.
 - **La demo de Lucía usa un simulador** de belo (cobros, cuentas, compras con tarjeta), detrás del mismo
   puerto que el adaptador real.
 
@@ -99,7 +111,7 @@ Lo que funciona hoy y lo que no, sin adornos:
                               │                                   │
                               ▼                                   ▼
                      Registro SQLite                Puerto belo: simulador (demo)
-                     (append-only)                  o MCP de belo (solo lectura)
+                     (append-only)                  o MCP de belo (lectura; escritura apagada)
 ```
 
 Carpetas principales:
@@ -112,7 +124,10 @@ Carpetas principales:
 | `backend/apoyo/agent` · `llm` | uso del LLM (cliente compatible con OpenAI; por defecto DeepSeek) |
 | `backend/apoyo/telegram` | bot (webhook o polling), invitaciones y avisos |
 | `backend/apoyo/verification` | palabra secreta del destinatario |
-| `backend/apoyo/belo` | simulador, cliente MCP de solo lectura y CLI de operador |
+| `backend/apoyo/belo` | simulador, cliente MCP de solo lectura, datos reales y propuestas, y CLI de operador |
+| `backend/apoyo/vault_contract` | tipos y puerto que la API conoce para mover el ahorro (sin E/S ni llaves) |
+| `backend/apoyo/vault_moves` | servicio de movimientos a una alcancía: política, registro propio, doble firma y conciliación |
+| `backend/apoyo/belo_write` | el firmante: único camino de escritura hacia belo, aislado por tests de imports |
 | `backend/apoyo/expenses` | gastos con la tarjeta y su categoría |
 | `backend/apoyo/auth` | verificación de ID tokens de Firebase |
 | `backend/tests` | suite de pytest |
@@ -172,7 +187,10 @@ con la demo, sin LLM, sin bot y sin conexión a belo.
   `TELEGRAM_BOT_USERNAME`, `TELEGRAM_WEBHOOK_SECRET`, `PUBLIC_BASE_URL`.
 - **Cuentas (Firebase Auth):** `FIREBASE_PROJECT_ID`, `VITE_FIREBASE_API_KEY`,
   `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID`, `VITE_APPLE_ENABLED`.
-- **belo (solo lectura):** `BELO_TOKEN_KEY`.
+- **belo (lectura):** `BELO_TOKEN_KEY`.
+- **Mover el ahorro a una alcancía (apagado por defecto):** `VAULT_MOVES_ENABLED`, `VAULT_MOVES_SPACE_ID`,
+  `BELO_WRITE_TOKEN_KEY`, `BELO_WRITE_TOOLS`, `VAULT_FIRST_TIME_CAP`, `VAULT_FIRST_TIME_COUNT`,
+  `VAULT_PER_MOVE_CAP`, `VAULT_DAILY_CAP`, `VAULT_MONTHLY_CAP`, `VAULT_MOVE_CODE_WINDOW_MIN`.
 - **Operación:** `APP_ENV`, `SCHEDULER_ENABLED`, `SESSION_RATE_PER_HOUR`, `DEMO_CLOCK_START`,
   `KILL_SWITCH_FILE`, `HTTP_PORT`, `HTTPS_PORT`.
 
@@ -183,8 +201,9 @@ cd backend
 uv run pytest
 ```
 
-Más de 600 tests: planificador y política, cortes y scheduler, guardián y concurrencia, bot de Telegram,
-palabra secreta, gastos, autenticación, seguridad de la API, vínculo con belo y fronteras entre módulos.
+916 tests: planificador y política, cortes y scheduler, guardián y concurrencia, bot de Telegram, palabra
+secreta, gastos, autenticación, seguridad de la API, vínculo con belo, modo propuesta, movimientos a una
+alcancía (contra un adaptador falso) y fronteras entre módulos.
 El frontend se valida con `npm run build` (incluye el chequeo de tipos de TypeScript).
 
 ## Documentación
@@ -197,8 +216,8 @@ continuarlo:
 | [Arquitectura](docs/arquitectura.md) | Componentes, fronteras entre módulos y el recorrido de un corte de punta a punta |
 | [API](docs/api.md) | Endpoints, sesión, CSRF y errores |
 | [Datos](docs/datos.md) | Esquema, registro append-only y manejo del dinero |
-| [Seguridad](docs/seguridad.md) | Guardián, topes, kill switch, palabra secreta, OAuth y límites de frecuencia |
-| [Integración con belo (MCP)](docs/integracion-belo-mcp.md) | Solo lectura, vínculo por operador y el código por correo |
+| [Seguridad](docs/seguridad.md) | Guardián, topes, kill switch, palabra secreta, OAuth, guardas de la escritura en belo y límites de frecuencia |
+| [Integración con belo (MCP)](docs/integracion-belo-mcp.md) | Lectura real, modo propuesta, mover el ahorro a una alcancía (apagado), vínculo por operador y el código por correo |
 | [Desarrollo local](docs/desarrollo-local.md) | Levantar el proyecto y correr los tests |
 | [Despliegue](docs/despliegue.md) | Variables, Docker + Caddy, respaldo y reversión |
 | [Decisiones](docs/decisiones.md) | Las decisiones clave y su porqué |
@@ -208,10 +227,13 @@ Si quieres aportar, empieza por [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Lo que viene
 
+- **Probar la fase 2 contra belo real:** hoy el movimiento a una alcancía está construido y probado contra
+  un adaptador falso. El siguiente paso es listar las herramientas reales de belo, fijar su hash y hacer
+  la primera operación de 1.00 con tu confirmación y el código del correo.
 - **Que Elo elija el instrumento del ahorro:** comparar las alcancías y rendimientos de belo y proponer
   dónde poner el ahorro de cada corte.
-- **Mover dinero vía MCP:** ejecutar el reparto en belo con el código por correo que belo pide al usuario,
-  para que cada movimiento real siga pasando por tu confirmación.
+- **Mover más que el ahorro:** los pagos y el apoyo siguen siendo propuestas sobre datos reales; ejecutarlos
+  en belo exigiría una decisión de diseño propia y las mismas guardas.
 
 ## Créditos
 

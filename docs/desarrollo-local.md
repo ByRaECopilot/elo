@@ -81,7 +81,7 @@ cd backend
 uv run pytest -q
 ```
 
-Son más de 600 tests y corren en un par de minutos. No necesitan red, claves ni servicios externos: los
+Son más de 900 tests (hoy 916) y corren en un par de minutos. No necesitan red, claves ni servicios externos: los
 fixtures de `backend/tests/conftest.py` arman una aplicación completa con relojes falsos, un LLM falso,
 cotizaciones fijas y bases temporales. Cubren:
 
@@ -89,7 +89,8 @@ cotizaciones fijas y bases temporales. Cubren:
 - el guardián, la concurrencia y el registro append-only;
 - el bot de Telegram, la palabra secreta y los gastos;
 - autenticación y seguridad de la API;
-- el vínculo con belo y la herramienta de operador;
+- el vínculo con belo, la herramienta de operador y el modo propuesta sobre datos reales;
+- mover el ahorro a una alcancía (política, servicio, API y firmante), siempre contra un adaptador falso;
 - las fronteras entre módulos (`test_import_boundaries.py`).
 
 Para correr uno solo: `uv run pytest tests/test_scheduler.py -q`. Para filtrar por nombre:

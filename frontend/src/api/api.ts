@@ -19,6 +19,9 @@ import type {
   NextCut,
   PeriodView,
   BeloSummary,
+  VaultMove,
+  VaultMovesOverview,
+  VaultOption,
   SessionKind,
   TelegramInvite,
 } from "./types";
@@ -79,4 +82,14 @@ export interface Api {
   beloConnect(): Promise<{ url: string }>;
   beloDisconnect(): Promise<void>;
   saveMandate(body: { base_version: number; rules: MandateRules; acknowledged_warnings: string[] }): Promise<Mandate>;
+  /** Mover el ahorro a una alcancía real. Solo la cuenta owner habilitada: 404 en la demo o con la función apagada. */
+  vaultMoves(): Promise<VaultMovesOverview>;
+  vaultMoveVaults(): Promise<VaultOption[]>;
+  vaultMovePin(vaultRef: string): Promise<VaultOption[]>;
+  vaultMovePropose(sourceIntentId: string): Promise<VaultMove>;
+  /** Firma 1: aprueba EXACTAMENTE la propuesta que se vio (su hash). El monto y la alcancía no viajan desde aquí. */
+  vaultMoveDecide(id: string, decision: "approve" | "reject", proposalSha256: string): Promise<VaultMove>;
+  /** Firma 2 (variante A): el código del correo. Viaja una vez y no se guarda. */
+  vaultMoveCode(id: string, code: string): Promise<VaultMove>;
+  vaultMove(id: string): Promise<VaultMove>;
 }

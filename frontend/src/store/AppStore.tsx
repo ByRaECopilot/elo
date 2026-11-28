@@ -15,6 +15,7 @@ import type {
 } from "../api/types";
 import { useToast } from "../components/Toast";
 import { useReducedMotion } from "../lib/useReducedMotion";
+import { revealTiming } from "../lib/revealTiming";
 import { useRouter } from "../router";
 
 export type DecisionUi = { kind: "working" | "paused" | "unknown" };
@@ -24,6 +25,9 @@ export const BUFFER_KEY = "buffer";
 /** Mientras falten ≤ 5 min para el corte (o ya pasó la hora), se consulta cada 3 s (api-contract §4). */
 const NEAR_CUT_S = 300;
 const POLL_MS = 3000;
+/** Con un «Simular corte» en curso se consulta cada segundo (hasta 30 s después de la hora): el corte se ve al instante. */
+const FAST_POLL_MS = 1000;
+const FAST_POLL_GRACE_MS = 30_000;
 
 type Phase = "booting" | "ready" | "error";
 
@@ -151,8 +155,6 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   /** Animación del corte: el servidor ya lo registró entero; la UI muestra las filas en secuencia. */
   const reveal = useCallback(async (c: CutRun, token: number) => {
     const reducedMotion = reducedRef.current;
-    const stepMs = reducedMotion ? 600 : 2200;
-    const procMs = reducedMotion ? 0 : 900;
     const savings = c.intents.find((i) => i.kind === "savings_conversion");
     const order: string[] = [];
     for (const i of c.intents) {
@@ -160,8 +162,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       order.push(i.id);
     }
     if (!savings) order.push(BUFFER_KEY);
+    const { leadMs, stepMs, procMs } = revealTiming(order.length, reducedMotion);
 
-    await sleep(reducedMotion ? 300 : 1100);
+    await sleep(leadMs);
     for (const key of order) {
       if (run.current !== token) return;
       const intent = c.intents.find((i) => i.id === key);
@@ -283,20 +286,33 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     void syncCut(st, false).catch(() => {});
   }, [applyFeed, applyPeriod, syncCut]);
 
-  /* Polling (api-contract §4): cada 3 s mientras haya un OK pendiente, algo en curso o el corte esté cerca. */
+  /* Polling (api-contract §4): cada 3 s mientras haya un OK pendiente, algo en curso o el corte esté cerca; cada 1 s
+     mientras se espera un corte de demo recién pedido. Al volver a la pestaña se consulta de una vez. */
   const latest = useRef({ app, intents, cutDeadlineMs, revealing });
   latest.current = { app, intents, cutDeadlineMs, revealing };
   useEffect(() => {
     if (phase !== "ready") return;
+    let n = 0;
     const id = window.setInterval(() => {
       const cur = latest.current;
       if (cur.revealing || document.visibilityState === "hidden") return;
+      const waitingDemoCut =
+        awaitingCut.current && cur.cutDeadlineMs !== null && Date.now() < cur.cutDeadlineMs + FAST_POLL_GRACE_MS;
+      n = (n + 1) % (POLL_MS / FAST_POLL_MS);
+      if (!waitingDemoCut && n !== 0) return;
       const nearCut = cur.cutDeadlineMs !== null && (cur.cutDeadlineMs - Date.now()) / 1000 <= NEAR_CUT_S;
       const busy =
         (cur.app?.pending_approvals ?? 0) > 0 || cur.intents.some((i) => i.status === "executing" || i.status === "queued");
-      if (nearCut || busy) void refreshAll().catch(() => {});
-    }, POLL_MS);
-    return () => window.clearInterval(id);
+      if (waitingDemoCut || nearCut || busy) void refreshAll().catch(() => {});
+    }, FAST_POLL_MS);
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && !latest.current.revealing) void refreshAll().catch(() => {});
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [phase, refreshAll]);
 
   /* --- demo --- */

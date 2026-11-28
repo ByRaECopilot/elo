@@ -699,6 +699,8 @@ class Engine {
     return {
       space_id: "space-fixture",
       provider: "simulated",
+      data_source: "simulated",
+      proposal_mode: false,
       persona: { display_name: "Lucía Ferreyra", city: "Lima", home_country: "Argentina" },
       simulated: true,
       paused: this.paused,
@@ -844,6 +846,9 @@ class Engine {
       to_split: usd(toSplit),
       free: usd(free),
       free_label: freeLabel,
+      proposed: usd(0),
+      data_source: "simulated",
+      proposal_mode: false,
       lines,
       yield: this.yieldView(vs),
       support_by_purpose: doneSupport.map((i) => ({ purpose: i.purpose ?? "", beneficiary: i.beneficiary?.display_name ?? "", pay: i.pay, debit: i.debit })),
@@ -891,6 +896,27 @@ export const fixtureApi: Api = {
     throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");
   },
   async beloDisconnect() {},
+  async vaultMoves() {
+    throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");
+  },
+  async vaultMoveVaults() {
+    throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");
+  },
+  async vaultMovePin() {
+    throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");
+  },
+  async vaultMovePropose() {
+    throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");
+  },
+  async vaultMoveDecide() {
+    throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");
+  },
+  async vaultMoveCode() {
+    throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");
+  },
+  async vaultMove() {
+    throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");
+  },
   async createBeneficiary() {
     throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");
   },

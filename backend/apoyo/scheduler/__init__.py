@@ -46,6 +46,13 @@ class Scheduler:
     async def tick(self) -> int:
         """Recorre los espacios y corre lo que toque. Devuelve cuántos espacios revisó."""
         spaces = self.ledger.active_space_ids(self._clock() - DEMO_ACTIVITY_WINDOW)
+        # Primero los cortes de demo vencidos de TODOS los espacios: el «Simular corte en N» de una persona no espera
+        # a que otro espacio termine de categorizar gastos con el modelo (hasta 8 s por gasto, en serie).
+        for space_id in spaces:
+            try:
+                await self._run_due_demo_cut(space_id)
+            except Exception as exc:
+                log.exception("scheduler_demo_cut_failed type=%s", type(exc).__name__)
         for space_id in spaces:
             try:
                 await self._tick_space(space_id)
@@ -53,17 +60,19 @@ class Scheduler:
                 log.exception("scheduler_space_failed type=%s", type(exc).__name__)
         return len(spaces)
 
+    async def _run_due_demo_cut(self, space_id: str) -> None:
+        request = self.ledger.pending_demo_request(space_id)
+        if request is not None and parse_iso(request["scheduled_for"]) <= self._clock():
+            await self.pipeline.run_cut(space_id, parse_iso(request["scheduled_for"]), "demo", request["id"])
+
     async def _tick_space(self, space_id: str) -> None:
         L, pipeline = self.ledger, self.pipeline
         await pipeline.observer.sync(space_id)                       # lo cobrado se ve sin esperar el corte
         if self._expenses is not None:
             await self._expenses.ingest(space_id)                    # y lo pagado con belo, ya categorizado
         await pipeline.guardian.sweep_expired(space_id)
+        await self._run_due_demo_cut(space_id)                       # un corte de demo que venció mientras tanto
         now = self._clock()
-
-        request = L.pending_demo_request(space_id)                   # corte de demo
-        if request is not None and parse_iso(request["scheduled_for"]) <= now:
-            await pipeline.run_cut(space_id, parse_iso(request["scheduled_for"]), "demo", request["id"])
 
         mandate_row = L.latest_mandate(space_id)                     # corte del plan
         if mandate_row is None:

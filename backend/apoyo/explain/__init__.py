@@ -29,6 +29,9 @@ class ExplanationFields(BaseModel):
     fx_note: str | None = None
 
 
+PROPOSAL_NOTE = "Elo propone; todavía no mueve dinero en tu belo."
+
+
 def _opt(prefix: str, value: str | None, suffix: str = "") -> str:
     return f"{prefix}{value}{suffix}" if value else ""
 
@@ -46,6 +49,17 @@ def render(f: ExplanationFields) -> str:
     if t == "savings.executed":
         return (f"Aparté {f.amount_usd} en dólares digitales en {f.counterpart}{_opt(' (', f.goal_progress, ')')}. "
                 "El rendimiento es variable y puede bajar: no está garantizado.")
+    if t == "own_payment.proposed":
+        return f"Propongo pagar {f.amount_local} ({f.amount_usd}) a {f.counterpart}: {f.reason}. {PROPOSAL_NOTE}"
+    if t == "support.proposed":
+        return (f"Propongo enviar {f.amount_local} ({f.amount_usd}{f.fx_note or ''}) a {f.beneficiary}"
+                f"{_opt(' para ', f.purpose)}. {PROPOSAL_NOTE}")
+    if t == "savings.proposed":
+        return (f"Propongo apartar {f.amount_usd} en dólares digitales en {f.counterpart}"
+                f"{_opt(' (', f.goal_progress, ')')}. El rendimiento es variable y puede bajar: no está garantizado. "
+                f"{PROPOSAL_NOTE}")
+    if t == "any.proposal_expired":
+        return f"La propuesta de {f.amount_local} para {f.counterpart} venció con el mes. No se movió nada en tu belo."
     if t == "any.blocked":
         return f"Frené {f.amount_local} ({f.amount_usd}) hacia {f.counterpart}: {f.rule_text}"
     if t == "any.unknown":
@@ -98,12 +112,18 @@ def month_name(month: str) -> str:
 
 def month_simple(*, month: str, came_in: str, own: str, support: str, support_items: list[tuple[str, str]],
                  saved: str, buffer: str, pending_ok: str | None, to_split: str | None, free_label: str,
-                 free: str, expenses: str | None = None, expense_items: list[tuple[str, str]] | None = None) -> str:
+                 free: str, expenses: str | None = None, expense_items: list[tuple[str, str]] | None = None,
+                 proposal: bool = False) -> str:
     """`month.simple`: expenses, pending_ok y to_split solo aparecen cuando son mayores que cero (se pasan como None si
-    no). `expense_items` son (categoría, monto) de mayor a menor."""
+    no). `expense_items` son (categoría, monto) de mayor a menor. Con `proposal` (datos reales de belo) pagos, apoyo y
+    ahorro son lo que Elo propone, no lo que hizo."""
     purposes = f" ({support_purposes(support_items)})" if support_items else ""
-    text = (f"En {month_name(month)} entraron {came_in}. Pagaste {own} de lo tuyo, apoyaste con {support}{purposes}, "
-            f"guardaste {saved} y dejaste {buffer} de reserva.")
+    if proposal:
+        text = (f"En {month_name(month)} entraron {came_in} a tu belo. Elo propone pagar {own} de lo tuyo, apoyar con "
+                f"{support}, guardar {saved} y dejar {buffer} de reserva; todavía no mueve dinero en tu belo.")
+    else:
+        text = (f"En {month_name(month)} entraron {came_in}. Pagaste {own} de lo tuyo, apoyaste con {support}{purposes}, "
+                f"guardaste {saved} y dejaste {buffer} de reserva.")
     if expenses:
         detail = f" ({_join_es([f'{label} {amount}' for label, amount in expense_items])})" if expense_items else ""
         text += f" Pagaste {expenses} con belo{detail}."
@@ -140,8 +160,16 @@ def trim_text(trim_reason: str, *, cap: str, buckets_before: list[str]) -> str:
 def cut_text(*, outcome: str, cut_local: str, base: str | None = None, own: str | None = None,
              support: str | None = None, buffer: str | None = None, saved: str | None = None,
              pending_text: str | None = None, support_sent: str | None = None, support_wanted: str | None = None,
-             trim: str | None = None) -> str:
-    """Plantillas `cut.*`. `trim` (el `trim_text` ya armado) agrega `cut.trimmed` a `cut.planned`."""
+             trim: str | None = None, proposal: bool = False) -> str:
+    """Plantillas `cut.*`. `trim` (el `trim_text` ya armado) agrega `cut.trimmed` a `cut.planned`. `proposal` es el
+    corte sobre datos reales de belo: reparte lo mismo pero solo como propuesta (`cut.proposed`)."""
+    if outcome == "planned" and proposal:
+        text = (f"Corte del {cut_local}: con {base} que cobraste en el período propongo pagos propios {own}, "
+                f"apoyo {support}, reserva {buffer} y ahorro {saved}.")
+        if trim:
+            text += (f" No alcanza para todo el apoyo: propongo {support_sent} de {support_wanted}, en la misma "
+                     f"proporción para cada uno, {trim}.")
+        return f"{text} {PROPOSAL_NOTE}"
     if outcome == "planned":
         text = (f"Corte del {cut_local}: repartí {base} que cobraste en el período. Pagos propios {own}, "
                 f"apoyo {support}, reserva {buffer}, ahorro {saved}.")

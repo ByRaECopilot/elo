@@ -36,6 +36,7 @@ from .belo_routes import router as belo_router
 from .destinations import router as destinations_router
 from .expenses import router as expenses_router
 from .presenter import Presenter
+from .vault_routes import router as vault_router
 from .telegram_routes import WEBHOOK_PATH
 from .telegram_routes import router as telegram_router
 from .telegram_routes import webhook_router
@@ -170,8 +171,12 @@ async def health(request: Request) -> dict:
 
 
 # ---------------------------------------------------------------- demo
-def _require_simulated(c: Container) -> None:
+def _require_simulated(c: Container, space_id: str, *, allow_real: bool = False) -> None:
+    """Los controles de la demo inyectan dinero simulado: no existen donde hay datos reales de belo. Solo «Simular
+    corte» se permite en un espacio real (allow_real): ahí el corte es siempre una propuesta y no mueve nada."""
     if c.controls is None or c.reader.provider != "simulated":
+        raise ApiError(404, "NOT_FOUND", "No disponible.")
+    if not allow_real and c.real is not None and c.real.active(space_id):
         raise ApiError(404, "NOT_FOUND", "No disponible.")
 
 
@@ -181,7 +186,7 @@ async def demo_collection(request: Request, body: CollectionBody,
     """Inyecta un cobro en el simulador y lo sincroniza. No corre ningún corte: nada sale hasta el corte."""
     c = container_of(request)
     _demo_rate_limit(c, ctx)
-    _require_simulated(c)
+    _require_simulated(c, ctx.space_id)
     external, row = await _inject_collection(c, ctx.space_id, body.payer, body.amount_minor, body.client_request_id)
     p = Presenter(c)
     return {"movement_external_id": external,
@@ -207,7 +212,7 @@ async def demo_cut(request: Request, body: CutBody | None = None,
     lo recibe: su corte vacío sigue diciendo que no entraron cobros."""
     c = container_of(request)
     _demo_rate_limit(c, ctx)
-    _require_simulated(c)
+    _require_simulated(c, ctx.space_id, allow_real=True)
     space = c.ledger.space(ctx.space_id)
     collection = None
     if space["kind"] == "demo" and not c.ledger.unplanned_incomes(ctx.space_id):
@@ -313,6 +318,7 @@ def install(app: FastAPI) -> None:
     app.include_router(expenses_router)
     app.include_router(auth_router)
     app.include_router(belo_router)
+    app.include_router(vault_router)
 
     @app.exception_handler(ApiError)
     async def _api_error(_: Request, exc: ApiError) -> JSONResponse:

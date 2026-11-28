@@ -1,6 +1,6 @@
-import { CircleCheck, Hand, Loader, ShieldAlert, TimerOff, Zap, type LucideIcon } from "lucide-react";
+import { CircleCheck, Hand, Hourglass, Lightbulb, Loader, ShieldAlert, TimerOff, Zap, type LucideIcon } from "lucide-react";
 
-export type BadgeStatus = "auto" | "visto" | "bloqueado" | "hecho" | "caducado" | "no-enviado" | "en-proceso";
+export type BadgeStatus = "auto" | "visto" | "bloqueado" | "hecho" | "caducado" | "no-enviado" | "en-proceso" | "propuesta" | "pendiente" | "en-revision";
 
 const STYLE: Record<BadgeStatus, { label: string; icon: LucideIcon; cls: string }> = {
   auto: { label: "Automático", icon: Zap, cls: "text-auto bg-auto-bg border-auto-bd" },
@@ -9,6 +9,9 @@ const STYLE: Record<BadgeStatus, { label: string; icon: LucideIcon; cls: string 
   hecho: { label: "Hecho", icon: CircleCheck, cls: "text-hecho bg-hecho-bg border-hecho-bd" },
   caducado: { label: "Caducó", icon: TimerOff, cls: "text-caduc bg-caduc-bg border-caduc-bd" },
   "no-enviado": { label: "No enviado", icon: TimerOff, cls: "text-caduc bg-caduc-bg border-caduc-bd" },
+  propuesta: { label: "Propuesta", icon: Lightbulb, cls: "text-muted bg-surface-2 border-border-strong" },
+  pendiente: { label: "Pendiente", icon: Loader, cls: "text-muted bg-surface-2 border-border" },
+  "en-revision": { label: "En revisión", icon: Hourglass, cls: "text-visto bg-visto-bg border-visto-bd" },
   "en-proceso": { label: "En camino", icon: Loader, cls: "text-muted bg-surface-2 border-border" },
 };
 

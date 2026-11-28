@@ -1,4 +1,5 @@
 import type { MonthInSimple, YieldView } from "../api/types";
+import { PROPOSAL_NOTE, RealDataTag } from "./RealDataTag";
 
 /**
  * Tu mes, en simple: entró − pagos − apoyo − guardado − reserva = libre. Todo texto de dinero es `Money.display`
@@ -8,7 +9,11 @@ export function MonthSimple({ month, title = "Tu mes, en simple" }: { month: Mon
   const used = month.free.amount_minor < 0;
   return (
     <div>
-      <h2 className="t-h3">{title}</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="t-h3">{title}</h2>
+        <RealDataTag source={month.data_source} />
+      </div>
+      {month.proposal_mode && <p className="mt-1 t-caption text-muted">{PROPOSAL_NOTE}</p>}
       <ul className="mt-3 divide-y divide-border">
         {month.lines.map((l) => (
           <li key={l.key} className="flex items-baseline justify-between gap-3 py-2 t-body">

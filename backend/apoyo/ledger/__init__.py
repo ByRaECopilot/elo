@@ -6,7 +6,7 @@ import hashlib
 import json
 import sqlite3
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from decimal import Decimal
@@ -65,6 +65,8 @@ class Ledger:
             self.conn.close()
             raise SchemaMismatch("el registro no coincide con el esquema v2: hay que recrearlo")
         self._depth = 0
+        # Estado que no vive en el registro (las propuestas de un corte sobre datos reales) se superpone al derivado.
+        self.status_overlay: Callable[[dict[str, str], datetime], dict[str, str]] | None = None
         self.telegram = TelegramRepo(self)
         self.expenses = ExpenseRepo(self)
 
@@ -255,6 +257,11 @@ class Ledger:
             "SELECT r.provider_ref FROM execution_results r JOIN execution_starts s ON s.id=r.start_id "
             "JOIN intents i ON i.id=s.intent_id WHERE i.space_id=? AND r.provider_ref IS NOT NULL", space_id)
         return {r["provider_ref"] for r in rows}
+
+    def has_provider_movements(self, space_id: str, provider: str) -> bool:
+        """¿El espacio ya observó algún movimiento de este proveedor? (`mcp` = datos reales de belo)."""
+        return self._one("SELECT 1 FROM observed_movements WHERE space_id=? AND provider=? LIMIT 1",
+                         space_id, provider) is not None
 
     def movement_by_external_id(self, space_id: str, external_id: str) -> sqlite3.Row | None:
         return self._one("SELECT * FROM observed_movements WHERE space_id=? AND external_id=?", space_id, external_id)
@@ -511,7 +518,8 @@ class Ledger:
         if intent_id:
             sql += " AND intent_id=:intent_id"
             params["intent_id"] = intent_id
-        return {r["intent_id"]: r["status"] for r in self.conn.execute(sql, params)}
+        statuses = {r["intent_id"]: r["status"] for r in self.conn.execute(sql, params)}
+        return self.status_overlay(statuses, now) if self.status_overlay else statuses
 
     def status_of(self, intent_id: str, now: datetime) -> str:
         return self.intent_statuses(now, intent_id=intent_id)[intent_id]

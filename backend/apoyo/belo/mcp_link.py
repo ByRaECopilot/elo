@@ -42,6 +42,9 @@ PENDING_TTL = timedelta(minutes=10)
 REFRESH_MARGIN = timedelta(seconds=60)
 HTTP_TIMEOUT_S = 15.0
 READ_TIMEOUT_S = 25.0
+TX_PAGE_SIZE = 100
+TX_PAGES_PER_SESSION = 3         # páginas pedidas juntas, en una sola sesión MCP
+TX_MAX_PAGES = 12                # tope duro (1.200 movimientos): más allá se avisa en el log y se sigue con lo leído
 READ_TOOLS = {"balances": "belo_get_balances", "transactions": "belo_list_transactions", "vaults": "belo_list_vaults"}
 
 
@@ -438,3 +441,45 @@ class BeloLink:
                 "balances": balances,
                 "transactions": [] if isinstance(txs, ToolFailure) else norm.transactions(txs),
                 "vaults": [] if isinstance(vaults, ToolFailure) else norm.vaults(vaults)}
+
+    async def balances(self, space_id: str) -> list[dict]:
+        """Saldo por moneda, normalizado (`[{currency, available}]`). Lanza si la herramienta falla o no se reconoce."""
+        (bal,) = await self._read(space_id, [(READ_TOOLS["balances"], {})])
+        rows = None if isinstance(bal, ToolFailure) else norm.balances(bal)
+        if rows is None:
+            log.warning("belo_shape balances no reconocido: %s", _shape(bal))
+            raise BeloLinkError("belo_get_balances falló o devolvió una forma desconocida")
+        return rows
+
+    async def movements_since(self, space_id: str, since: datetime) -> norm.MovementBatch:
+        """Todos los movimientos desde `since` (ISO-8601), página a página, ya clasificados. Solo lectura.
+
+        Las páginas se piden de a `TX_PAGES_PER_SESSION` en una sesión. Se termina en la primera que viene vacía, que
+        falla (después de la primera) o que no trae ningún id nuevo (el servidor ignoró `page`): así no depende de
+        cuántos registros admite por página. Si falla la primera página, lanza."""
+        out, seen, page = norm.MovementBatch(), set(), 1
+        while page <= TX_MAX_PAGES:
+            numbers = list(range(page, min(page + TX_PAGES_PER_SESSION, TX_MAX_PAGES + 1)))
+            results = await self._read(space_id, [
+                (READ_TOOLS["transactions"], {"from": iso(since), "limit": TX_PAGE_SIZE, "page": n}) for n in numbers])
+            finished = False
+            for n, res in zip(numbers, results):
+                if isinstance(res, ToolFailure):
+                    if n == 1:
+                        raise BeloLinkError("belo_list_transactions falló")
+                    finished = True
+                    break
+                batch = norm.movements(res)
+                if not batch.seen_ids - seen:
+                    finished = True
+                    break
+                seen |= batch.seen_ids
+                out.seen_ids |= batch.seen_ids
+                out.movements += batch.movements
+                out.unknown_types |= batch.unknown_types
+                out.ignored_currencies |= batch.ignored_currencies
+            if finished:
+                return out
+            page = numbers[-1] + 1
+        log.warning("belo_movements_truncated pages=%d", TX_MAX_PAGES)
+        return out

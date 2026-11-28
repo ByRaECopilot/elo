@@ -16,7 +16,7 @@ from typing import Any, Literal, Protocol
 from fastapi import Request, Response
 
 from apoyo.auth import IdentityVerifier
-from apoyo.belo import BeloReader, DemoControls
+from apoyo.belo import BeloReader, DemoControls, RealBelo
 from apoyo.belo.mcp_link import BeloLink
 from apoyo.config import Settings
 from apoyo.domain import parse_iso
@@ -34,6 +34,7 @@ from apoyo.guardian import Guardian
 from apoyo.ledger import Ledger, sha256
 from apoyo.pipeline import Pipeline
 from apoyo.prices import PriceFeed
+from apoyo.vault_contract import VaultMovesPort
 from apoyo.verification import VerificationService
 
 
@@ -100,7 +101,9 @@ class Container:
     expenses: ExpenseService | None = None
     identity: IdentityVerifier | None = None        # F-17: None = inicio de sesión apagado (solo demo)
     seed_owner_space: Callable[[str], Awaitable[None]] | None = None
+    vault_moves: VaultMovesPort | None = None       # None = mover dinero real apagado (VAULT_MOVES_ENABLED)
     belo_link: BeloLink | None = None               # None = conexión con belo apagada (sin BELO_TOKEN_KEY)
+    real: RealBelo | None = None                    # datos reales de belo (solo con el vínculo configurado)
     auth_lock: asyncio.Lock = field(default_factory=asyncio.Lock)   # alta de espacios propios, de a uno
 
     @property

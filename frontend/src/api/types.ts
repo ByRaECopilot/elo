@@ -158,7 +158,9 @@ export type IntentStatus =
   | "unknown"
   | "blocked"
   | "rejected"
-  | "expired";
+  | "expired"
+  /** Línea de un corte sobre datos reales de belo: Elo propone y todavía no mueve dinero en tu belo. */
+  | "proposed";
 export type IntentKind = "own_payment" | "support_transfer" | "savings_conversion";
 export type FxUsed = {
   rate: string;
@@ -223,9 +225,14 @@ export type Intent = {
 
 /* 3.6 Estado */
 export type YieldView = { amount: Money; month: string; simulated: boolean; as_of: string; label: string };
+/** De dónde salen los datos de la cuenta: el simulador, o belo real (cuenta propia vinculada, solo lectura). */
+export type DataSource = "simulated" | "belo_real";
 export type AppState = {
   space_id: string;
   provider: "simulated" | "mcp";
+  data_source: DataSource;
+  /** Con datos reales el corte solo propone: Elo no ejecuta nada. */
+  proposal_mode: boolean;
   persona: { display_name: string; city: string; home_country: string };
   simulated: boolean;
   paused: boolean;
@@ -266,6 +273,10 @@ export type MonthInSimple = {
   to_split: Money;
   free: Money;
   free_label: string;
+  /** Lo que Elo propone y todavía no se mueve (solo con datos reales de belo). */
+  proposed: Money;
+  data_source: DataSource;
+  proposal_mode: boolean;
   lines: MonthLine[];
   yield: YieldView | null;
   support_by_purpose: { purpose: string; beneficiary: string; pay: Money; debit: Money }[];
@@ -343,3 +354,55 @@ export type SessionKind = "demo" | "owner";
 export type SessionInfo = { space_id: string; csrf_token: string; kind: SessionKind };
 export type DemoPayer = "us_client" | "freelance_project";
 export type ApprovalDecision = "approve" | "reject";
+
+/* Mover el ahorro a una alcancía real de belo (ADR-0002). Los montos van en centavos enteros de la moneda de la alcancía. */
+export type VaultMoveStatus =
+  | "proposed"
+  | "expired"
+  | "rejected"
+  | "approved"
+  | "blocked"
+  | "submitting"
+  | "awaiting_code"
+  | "settling"
+  | "succeeded"
+  | "reconciled"
+  | "mismatch"
+  | "failed"
+  | "unknown";
+export type VaultOption = { vault_ref: string; label: string; currency: string; balance_minor: number | null; pinned: boolean };
+export type VaultMove = {
+  id: string;
+  status: VaultMoveStatus;
+  source_intent_id: string;
+  amount_minor: number;
+  source_amount_minor: number;
+  currency: string;
+  vault_label: string;
+  first_time: boolean;
+  proposal_sha256: string;
+  expires_at: string;
+  second_factor: "code_in_elo" | "approve_in_belo" | "none" | "unknown" | null;
+  code_window_ends_at: string | null;
+  code_attempts_left: number;
+  reason_code: string | null;
+  codes: string[];
+};
+export type VaultSource = {
+  intent_id: string;
+  source_amount_minor: number;
+  amount_minor: number;
+  currency: string;
+  first_time: boolean;
+  move_id: string | null;
+};
+export type VaultMovesOverview = {
+  link_present: boolean;
+  vaults: VaultOption[];
+  sources: VaultSource[];
+  moves: VaultMove[];
+  paused: boolean;
+  per_move_cap_minor: number;
+  first_time_cap_minor: number;
+};
+

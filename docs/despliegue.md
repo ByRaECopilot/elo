@@ -71,6 +71,7 @@ Con solo las obligatorias, la app arranca con la demo, sin LLM, sin bot y sin co
 | Telegram | `TELEGRAM_MODE` (`off`, `polling` o `webhook`), `TELEGRAM_BOT_TOKEN`, `TELEGRAM_BOT_USERNAME`, `TELEGRAM_WEBHOOK_SECRET`, `PUBLIC_BASE_URL` |
 | Cuentas con Firebase | `FIREBASE_PROJECT_ID` (backend) y `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID`, `VITE_APPLE_ENABLED` (frontend) |
 | Lectura de belo | `BELO_TOKEN_KEY` |
+| Mover el ahorro a una alcancía (apagado por defecto) | `VAULT_MOVES_ENABLED`, `VAULT_MOVES_SPACE_ID`, `BELO_WRITE_TOKEN_KEY`, `BELO_WRITE_TOOLS`, `VAULT_FIRST_TIME_CAP`, `VAULT_FIRST_TIME_COUNT`, `VAULT_PER_MOVE_CAP`, `VAULT_DAILY_CAP`, `VAULT_MONTHLY_CAP`, `VAULT_MOVE_CODE_WINDOW_MIN` |
 | Operación | `APP_ENV`, `SCHEDULER_ENABLED`, `SESSION_RATE_PER_HOUR`, `DEMO_CLOCK_START`, `KILL_SWITCH_FILE`, `HTTP_PORT`, `HTTPS_PORT` |
 
 Notas:
@@ -82,10 +83,10 @@ Notas:
 - Con `TELEGRAM_MODE=webhook`, `PUBLIC_BASE_URL` debe empezar con `https://` y `TELEGRAM_WEBHOOK_SECRET`
   debe tener de 1 a 256 caracteres de `A-Za-z0-9_-`. Si falta algo, el backend no arranca.
 - Otras variables que reconoce el backend: `APOYO_DATA_DIR`, `APOYO_DB_PATH`, `APOYO_SIM_DB_PATH`,
-  `APOYO_BELO_LINK_DB_PATH`, `PRICE_STATIC_FALLBACK` y `COOKIE_SECURE` (esta última solo en `dev`).
-- Los secretos son: `SESSION_SALT`, la clave del LLM, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET` y
-  `BELO_TOKEN_KEY`. Guárdalos en un gestor de secretos y no los pegues en tickets ni en el historial de
-  comandos.
+  `APOYO_BELO_LINK_DB_PATH`, `APOYO_BELO_MOVES_DB_PATH`, `PRICE_STATIC_FALLBACK` y `COOKIE_SECURE` (esta última solo en `dev`).
+- Los secretos son: `SESSION_SALT`, la clave del LLM, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`
+  y `BELO_TOKEN_KEY` (más `BELO_WRITE_TOKEN_KEY` si prendes la fase 2). Guárdalos en un gestor de secretos
+  y no los pegues en tickets ni en el historial de comandos.
 
 ## Primer despliegue
 
@@ -124,14 +125,14 @@ En `/api/v1/health` revisa que `db` esté bien, que `llm` y `telegram` estén en
 
 ## Respaldo
 
-Todo el estado está en tres archivos SQLite del volumen `/data`, en modo WAL. No copies los archivos con
+Todo el estado está en hasta cuatro archivos SQLite del volumen `/data` (el de movimientos reales solo existe si prendiste la fase 2), en modo WAL. No copies los archivos con
 `cp` mientras el servicio escribe: usa la API de respaldo de SQLite, que genera una copia consistente.
 
 ```bash
 docker compose exec -T backend python - <<'PY'
 import sqlite3, os
 os.makedirs("/tmp/respaldo", exist_ok=True)
-for name in ("apoyo", "sim_belo", "belo_link"):
+for name in ("apoyo", "sim_belo", "belo_link", "belo_moves"):
     src_path = f"/data/{name}.sqlite"
     if not os.path.exists(src_path):
         continue
@@ -147,8 +148,8 @@ Guarda la copia fuera del servidor y **cifrada**: contiene tokens (cifrados con 
 llave no va en el respaldo) y datos de las personas. Para restaurar, detén el backend, reemplaza los archivos
 dentro del volumen y vuelve a arrancar. Prueba la restauración antes de necesitarla.
 
-Respalda también tu `.env` y, sobre todo, `BELO_TOKEN_KEY`: sin ella, los vínculos con belo guardados no se
-pueden leer.
+Respalda también tu `.env` y, sobre todo, `BELO_TOKEN_KEY` (y `BELO_WRITE_TOKEN_KEY`, si la usas): sin ellas,
+los vínculos con belo guardados no se pueden leer.
 
 ## Revertir
 

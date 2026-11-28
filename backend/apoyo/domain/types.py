@@ -32,7 +32,8 @@ Stage = Literal["initial", "pre_execution", "reevaluation"]
 IntentKind = Literal["own_payment", "support_transfer", "savings_conversion"]
 FxSource = Literal["belo_public_api", "belo_public_api_fallback", "static_fallback", "simulated_fixed"]
 
-COUNTING_STATUSES = ("queued", "pending_approval", "unknown", "executed")
+# `proposed`: línea de un corte sobre datos reales de belo; no se ejecuta, pero ya cuenta como comprometida.
+COUNTING_STATUSES = ("queued", "proposed", "pending_approval", "unknown", "executed")
 
 
 @dataclass(frozen=True)

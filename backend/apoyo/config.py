@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal, InvalidOperation
 
 
 DEFAULT_SESSION_SALT = "dev-salt-change-me"
@@ -31,6 +31,20 @@ def _env_int(name: str, default: int) -> int:
 def _env_bool(name: str, default: bool) -> bool:
     raw = os.environ.get(name)
     return default if raw is None else raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _env_money_minor(name: str, default: int) -> int:
+    """Monto decimal («1.00») -> centavos enteros. Vacío = `default`; ilegible o negativo = el backend no arranca."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = Decimal(raw)
+    except InvalidOperation:
+        raise ConfigError(f"{name} debe ser un monto decimal (llegó {raw!r}).") from None
+    if not value.is_finite() or value < 0:
+        raise ConfigError(f"{name} debe ser un monto no negativo (llegó {raw!r}).")
+    return int((value * 100).to_integral_value(rounding=ROUND_DOWN))
 
 
 @dataclass(frozen=True)
@@ -101,6 +115,22 @@ class Settings:
     belo_token_key: str = field(default="", repr=False)
     belo_link_db_path: str = "/data/belo_link.sqlite"
 
+    # Mover el ahorro a una alcancía real (ADR-0002). Apagado por defecto. Todo vive en `belo_moves.sqlite`, con una
+    # llave aparte de la de lectura. Los topes (en centavos) salen del entorno y su default es CERO: sin tope
+    # configurado, nada se mueve (salvo el monto «primera vez»). Con el flag prendido, falta de espacio, llave o
+    # herramientas = el backend no arranca (nada a medias).
+    vault_moves_enabled: bool = False
+    vault_moves_space_id: str = ""
+    belo_write_token_key: str = field(default="", repr=False)
+    belo_moves_db_path: str = "/data/belo_moves.sqlite"
+    belo_write_tools: str = field(default="", repr=False)    # JSON: lista blanca de herramientas + hash de su inputSchema
+    vault_first_time_cap_minor: int = 100
+    vault_first_time_count: int = 1
+    vault_per_move_cap_minor: int = 0
+    vault_daily_cap_minor: int = 0
+    vault_monthly_cap_minor: int = 0
+    vault_code_window_minutes: int = 10
+
     # Abuso de la demo. 300 sesiones/hora por IP: en un evento (hackathon) muchos jurados salen por la misma IP
     # y con 60 los últimos recibían 429 al abrir la demo. Configurable con SESSION_RATE_PER_HOUR.
     session_rate_per_hour: int = 300
@@ -115,6 +145,20 @@ class Settings:
             raise ConfigError("SESSION_SALT falta o es el valor por defecto: con APP_ENV=prod hay que definir "
                               "un valor propio (p. ej. `openssl rand -hex 32`).")
         self._validate_telegram()
+        self._validate_vault_moves()
+
+    def _validate_vault_moves(self) -> None:
+        if not self.vault_moves_enabled:
+            return
+        if not self.vault_moves_space_id.strip():
+            raise ConfigError("VAULT_MOVES_ENABLED=1 exige VAULT_MOVES_SPACE_ID (un solo espacio habilitado).")
+        if not self.belo_write_token_key.strip():
+            raise ConfigError("VAULT_MOVES_ENABLED=1 exige BELO_WRITE_TOKEN_KEY (llave Fernet aparte de BELO_TOKEN_KEY).")
+        if self.belo_write_token_key.strip() == self.belo_token_key.strip():
+            raise ConfigError("BELO_WRITE_TOKEN_KEY debe ser distinta de BELO_TOKEN_KEY: el vínculo de escritura no "
+                              "comparte llave con el de lectura.")
+        if not self.belo_write_tools.strip():
+            raise ConfigError("VAULT_MOVES_ENABLED=1 exige BELO_WRITE_TOOLS (herramientas de escritura y hash de su esquema).")
 
     def _validate_telegram(self) -> None:
         """Los requisitos del modo elegido faltan => el backend no arranca (nada a medias)."""
@@ -163,6 +207,17 @@ class Settings:
             firebase_project_id=env.get("FIREBASE_PROJECT_ID", "").strip() or None,
             belo_token_key=env.get("BELO_TOKEN_KEY", "").strip(),
             belo_link_db_path=env.get("APOYO_BELO_LINK_DB_PATH", f"{data_dir}/belo_link.sqlite"),
+            vault_moves_enabled=_env_bool("VAULT_MOVES_ENABLED", False),
+            vault_moves_space_id=env.get("VAULT_MOVES_SPACE_ID", "").strip(),
+            belo_write_token_key=env.get("BELO_WRITE_TOKEN_KEY", "").strip(),
+            belo_moves_db_path=env.get("APOYO_BELO_MOVES_DB_PATH", f"{data_dir}/belo_moves.sqlite"),
+            belo_write_tools=env.get("BELO_WRITE_TOOLS", "").strip(),
+            vault_first_time_cap_minor=_env_money_minor("VAULT_FIRST_TIME_CAP", 100),
+            vault_first_time_count=_env_int("VAULT_FIRST_TIME_COUNT", 1),
+            vault_per_move_cap_minor=_env_money_minor("VAULT_PER_MOVE_CAP", 0),
+            vault_daily_cap_minor=_env_money_minor("VAULT_DAILY_CAP", 0),
+            vault_monthly_cap_minor=_env_money_minor("VAULT_MONTHLY_CAP", 0),
+            vault_code_window_minutes=_env_int("VAULT_MOVE_CODE_WINDOW_MIN", 10),
             ars_static_fallback_rate=DEFAULT_ARS_STATIC_RATE if _env_bool("PRICE_STATIC_FALLBACK", True) else None,
         )
         settings.validate_for_startup()

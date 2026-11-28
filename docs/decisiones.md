@@ -102,17 +102,20 @@ por espacio serializa cortes, decisiones y firmas sin infraestructura extra.
 **Costo.** No escala horizontalmente tal cual. Escalar exigiría mover los límites y los locks a un almacén
 compartido y cambiar la base de datos. Está declarado como límite del diseño, no como un descuido.
 
-## 8. belo en solo lectura; el movimiento real pide a la persona
+## 8. belo en lectura por defecto; el movimiento real pide a la persona
 
-**Qué.** La integración real con belo pide únicamente permisos de lectura, y el cliente rechaza cualquier
-herramienta fuera de una lista cerrada de tres. El reparto opera sobre un simulador detrás del mismo puerto.
+**Qué.** La integración real con belo para leer pide únicamente permisos de lectura, y el cliente rechaza
+cualquier herramienta fuera de una lista cerrada de tres. El reparto opera sobre un simulador detrás del
+mismo puerto; sobre tu belo real, el corte solo propone. La escritura, que llegó después, es un camino
+aparte con sus propias guardas (decisión 11).
 
 **Por qué.** En belo, mover dinero exige un código que llega por correo a la persona. Es una barrera de
 seguridad real y encaja con el principio de Elo: el agente propone y ordena, **tú decides**. Construir una
 escritura que la rodee sería contraproducente. Leer ya da valor (ver tu saldo y tus movimientos) con un
 riesgo mucho menor, y deja la ruta clara para una integración de escritura futura.
 
-**Costo.** Hoy Elo no reparte dinero real. La demo lo muestra con un simulador y lo rotula así.
+**Costo.** El corte no reparte dinero real: sobre datos reales propone, y la demo lo muestra con un
+simulador y lo rotula así. Lo único que podrá mover dinero es el depósito del ahorro, y está apagado.
 
 ## 9. Barrera de versión por huella del esquema, sin migrar en sitio
 
@@ -139,6 +142,35 @@ el compilador de tests las rechaza, no dependen de que alguien las recuerde en u
 **Costo.** Cuando necesitas una dependencia nueva entre módulos, debes pensarla: o la expones como un puerto
 o discutes el cambio de la regla.
 
+## 11. Mover dinero real solo hacia una alcancía propia, con doble firma y el código de belo
+
+**Qué.** La única escritura que Elo puede hacer en belo es depositar el ahorro de un corte en **una
+alcancía tuya** (USDT o USDC). No hay transferencias a terceros, ni swaps, ni retiros. Cada movimiento
+lleva dos firmas: la tuya en la web, sobre el hash exacto de la propuesta, y el código que belo manda a tu
+correo. Corre con lista blanca de herramientas y hash de su esquema, permisos mínimos, topes por operación,
+día y mes, un primer movimiento de 1.00, una sola llamada sin reintentos, conciliación contra la alcancía y
+una llave de cifrado distinta de la de lectura. Todo está **apagado por defecto** (`VAULT_MOVES_ENABLED=0`)
+y habilitado para un único espacio.
+
+**Por qué.** Repartir de verdad es lo que el producto promete, pero el costo de equivocarse con dinero real
+es alto y asimétrico. Elegir como destino una alcancía **propia** acota el peor caso: un error mueve plata
+de una cuenta tuya a otra tuya, no a un tercero. La doble firma pone a la persona dos veces en el camino
+y deja fuera al modelo, a Telegram y a cualquier agente. El código de belo es una barrera real que no
+intentamos esquivar. No reintentar y contar lo incierto como gastado aplican la decisión 4: ante la duda,
+reservamos de más, nunca pagamos dos veces. La lista blanca con hash del esquema hace que un cambio en las
+herramientas de belo detenga el envío en lugar de enviar algo distinto de lo firmado. El firmante vive
+detrás de una frontera de imports comprobada por tests (decisión 10), y su registro es aparte y
+append-only para no obligar a recrear el principal.
+
+**Costo.** Es más complejo que «ejecutar el reparto»: otro registro, otra política, otro archivo y varias
+llaves. Y **no se ha probado contra belo real**: está construida y probada contra un adaptador falso, así
+que los nombres de herramientas, las respuestas y la variante del código se confirman en la primera prueba
+real, con el tope más bajo. Hasta entonces permanece apagada.
+
+**Cómo se hace cumplir.** Tests de política y de servicio con el adaptador falso (incluidos los fallos
+ambiguos y la conciliación), un test de configuración que impide encenderla a medias, y un test sobre el
+árbol de sintaxis que aísla al firmante y a su llave.
+
 ## Decisiones menores que conviene conocer
 
 - **Espacios aislados por visitante** en la demo: cada quien tiene el suyo, sembrado, y no hay forma de
@@ -146,5 +178,9 @@ o discutes el cambio de la regla.
 - **404 y nunca 403** para recursos de otro espacio, para no revelar que existen.
 - **Un solo guardián para web y Telegram.** El canal solo cambia cómo se identifica quien decide.
 - **Sin reintentos en los avisos de Telegram.** La web muestra lo mismo y nada depende del aviso.
+- **Sobre tu belo real, el corte propone.** Una cuenta con belo vinculado reparte con tus cobros y gastos
+  reales, pero cada línea es una propuesta rotulada, sin ejecutar, y vale hasta el fin del mes.
+- **El corte de la demo es rápido.** Los cortes de demo vencidos corren antes que otras tareas del
+  scheduler y la pantalla los espera con una consulta por segundo; la animación del reparto cabe en 6 s.
 - **El LLM es opcional.** Si falta, el bot cae a reglas sin red y el reparto sigue igual.
 - **El correo de las cuentas no se guarda.** Se ata el espacio al `uid`.

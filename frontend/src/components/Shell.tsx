@@ -44,14 +44,15 @@ export function DemoBanner() {
   const { app } = useStore();
   const { kind, email, signOut } = useAuth();
   const [leaving, setLeaving] = useState(false);
-  if (app && !app.simulated) return null;
+  const real = app?.data_source === "belo_real";
+  if (app && !app.simulated && !real) return null;
   const account = kind === "owner";
   return (
     <div className="sticky top-0 z-50 flex h-[52px] shrink-0 items-center gap-2 bg-inverse-bg px-4 text-inverse-fg">
       <span aria-hidden className="size-2 shrink-0 rounded-full bg-visto-bd" />
       <span className="min-w-0 flex-1 truncate t-small">
         <span className="md:hidden font-semibold">Elo · </span>
-        {account ? "Tu cuenta · datos simulados" : "Modo demo · datos simulados"}
+        {real ? "Tu cuenta · datos reales de belo · solo lectura" : account ? "Tu cuenta · datos simulados" : "Modo demo · datos simulados"}
         {account && email && <span className="hidden sm:inline"> · {email}</span>}
       </span>
       {kind && (

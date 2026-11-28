@@ -64,6 +64,23 @@ class Presenter:
     def _tz(self, space_id: str) -> str:
         return self.L.space(space_id)["timezone"]
 
+    # ------------------------------------------------------------------ datos reales de belo
+    def is_real(self, space_id: str) -> bool:
+        """¿Los datos de este espacio vienen de belo (cuenta propia vinculada)? La demo y lo no vinculado, nunca."""
+        return self.c.real is not None and self.c.real.active(space_id)
+
+    def _proposal_cut(self, cut_run_id: str) -> bool:
+        return self.c.real is not None and self.c.real.proposals.is_proposal_cut(cut_run_id)
+
+    async def refresh_real(self, space_id: str) -> None:
+        """Al abrir el panel: trae lo nuevo de belo (caché de 60 s) y categoriza los gastos. Un fallo no rompe la
+        lectura: se muestra lo ya observado."""
+        if not self.is_real(space_id):
+            return
+        await self.c.pipeline.observer.sync(space_id)
+        if self.c.expenses is not None:
+            await self.c.expenses.ingest(space_id)
+
     # ------------------------------------------------------------------ destinos y beneficiarios
     def dest_json(self, row) -> dict | None:
         """`Destination` del contrato: con su estado de verificación al instante de la lectura."""
@@ -152,7 +169,9 @@ class Presenter:
             execution = {"outcome": result["outcome"], "provider_ref": result["provider_ref"],
                          "recorded_at": result["recorded_at"],
                          "rail": json.loads(result["rail_json"]) if result["rail_json"] else None}
-        text, template_id = self._explain(r, status, dest, ben, approval, verdict, mandate, space, goal_progress)
+        proposal_cut = self._proposal_cut(L.plan(r["plan_id"])["cut_run_id"])
+        text, template_id = self._explain(r, status, dest, ben, approval, verdict, mandate, space, goal_progress,
+                                          proposal_cut)
         return {
             "id": r["id"], "cut_run_id": L.plan(r["plan_id"])["cut_run_id"], "plan_id": r["plan_id"],
             "kind": r["kind"], "status": status, "obligation_month": r["obligation_month"],
@@ -169,9 +188,14 @@ class Presenter:
         }
 
     def _explain(self, r, status, dest, ben, approval, verdict, mandate: MandateRules, space,
-                 goal_progress: str | None) -> tuple[str, str]:
+                 goal_progress: str | None, proposal_cut: bool = False) -> tuple[str, str]:
         kind = r["kind"]
-        if status == "executed":
+        if status == "proposed":
+            template = {"own_payment": "own_payment.proposed", "support_transfer": "support.proposed",
+                        "savings_conversion": "savings.proposed"}[kind]
+        elif status == "expired" and proposal_cut and approval is None:
+            template = "any.proposal_expired"
+        elif status == "executed":
             template = {"own_payment": "own_payment.executed", "support_transfer": "support.executed",
                         "savings_conversion": "savings.executed"}[kind]
         elif status == "pending_approval":
@@ -195,10 +219,10 @@ class Presenter:
         if kind == "own_payment":
             due = next((o.due_day for o in mandate.obligations if o.key == r["obligation_key"]), None)
             reason = f"es tu pago fijo del día {due}" if due else "es tu pago fijo"
-            method = "con tu Visa virtual" if dest and dest["kind"] == "biller" else None
+            method = "con tu Visa virtual" if dest and dest["kind"] == "biller" and not proposal_cut else None
         elif kind == "support_transfer":
             reason = "es tu apoyo mensual"
-            method = "por transferencia (simulada) al destino registrado"
+            method = None if proposal_cut else "por transferencia (simulada) al destino registrado"
         expires_local = None
         if approval:
             expires_local = local_hhmm(parse_iso(approval["expires_at"]), space["timezone"])
@@ -242,6 +266,7 @@ class Presenter:
     async def period(self, space_id: str) -> dict:
         L, c = self.L, self.c
         await c.pipeline.observer.sync(space_id)
+        await self.refresh_real(space_id)
         now, tz = c.clock(), self._tz(space_id)
         rows = L.unplanned_incomes(space_id)
         month = business_month(now, tz)
@@ -302,8 +327,9 @@ class Presenter:
             before = rules.priority_order[:rules.priority_order.index("support")]
             trim = trim_text(plan["trim_reason"], cap=Money(floor_bps(month_base, rules.support_cap_income_bps), "USD").display,
                              buckets_before=before)
+        proposal = self._proposal_cut(row["id"])
         return cut_text(
-            outcome="planned", cut_local=cut_local, base=Money(row["base_minor"], "USD").display,
+            outcome="planned", cut_local=cut_local, proposal=proposal, base=Money(row["base_minor"], "USD").display,
             own=Money(total("own_payment"), "USD").display, support=Money(total("support_transfer"), "USD").display,
             buffer=Money(plan["buffer_reserved_minor"], "USD").display,
             saved=Money(total("savings_conversion"), "USD").display,
@@ -374,7 +400,7 @@ class Presenter:
         L, now = self.L, self.c.clock()
         spendable = await self.c.guardian.read_balance(space_id)
         reserved = sum(r["amount_minor"] for r in L.intents_with_status(space_id, now)
-                       if r["status"] in ("queued", "pending_approval", "unknown"))
+                       if r["status"] in ("queued", "proposed", "pending_approval", "unknown"))
         got = self.mandate_rules(space_id)
         buffer_target = got[1].buffer_target_minor if got else 0
         free = None if spendable is None else max(0, spendable - reserved - buffer_target)
@@ -392,8 +418,10 @@ class Presenter:
 
     async def state(self, space_id: str) -> dict:
         L, c = self.L, self.c
+        await self.refresh_real(space_id)
         now = c.clock()
         space = L.space(space_id)
+        real = self.is_real(space_id)
         month = business_month(now, space["timezone"])
         fig = self.month_figures(space_id, month)
         bal = await self.balances(space_id, month)
@@ -412,7 +440,8 @@ class Presenter:
         tg = c.invites.telegram_status(space_id)
         return {
             "space_id": space_id, "provider": space["provider"], "persona": persona_info(space["persona_key"], space["owner_name"]),
-            "simulated": space["provider"] == "simulated", "paused": L.is_paused(space_id),
+            "simulated": space["provider"] == "simulated" and not real,
+            "data_source": "belo_real" if real else "simulated", "proposal_mode": real, "paused": L.is_paused(space_id),
             "global_kill_switch": Path(c.settings.kill_switch_file).exists(), "timezone": space["timezone"],
             "balances": bal,
             "month": {"month": month, "collected": _usd(fig["collected"]),
@@ -433,16 +462,20 @@ class Presenter:
 
     # ------------------------------------------------------------------ Tu mes, en simple
     async def summary(self, space_id: str, month: str) -> dict:
+        await self.refresh_real(space_id)
         L, now = self.L, self.c.clock()
         tz = self._tz(space_id)
+        proposal = self.is_real(space_id)
+        done = ("executed", "proposed")             # lo propuesto cuenta como repartido, rotulado como propuesta
         rows = L.intents_with_status(space_id, now, month)
 
         def debit(kind: str, *statuses: str) -> int:
             return sum(r["amount_minor"] for r in rows if r["kind"] == kind and r["status"] in statuses)
 
         came_in = L.income_month_total(space_id, month, tz)
-        own, support = debit("own_payment", "executed"), debit("support_transfer", "executed")
-        saved, buffer = debit("savings_conversion", "executed"), L.buffer_reserved_month(space_id, month)
+        own, support = debit("own_payment", *done), debit("support_transfer", *done)
+        saved, buffer = debit("savings_conversion", *done), L.buffer_reserved_month(space_id, month)
+        proposed = sum(r["amount_minor"] for r in rows if r["status"] == "proposed")
         pending_ok = sum(r["amount_minor"] for r in rows if r["status"] in ("pending_approval", "queued", "unknown"))
         to_split = L.unplanned_income_month_total(space_id, month, tz)
         spent_rows = L.expenses.month(space_id, month, tz)
@@ -451,9 +484,10 @@ class Presenter:
         free = came_in - own - support - saved - buffer - spent - pending_ok - to_split
         free_label = "Libre" if free >= 0 else "Usaste de lo que ya tenías"
 
-        lines = [("came_in", "Entró", "+", came_in), ("own_payments", "Tus pagos", "-", own),
-                 ("support", "Apoyo", "-", support), ("saved", "Guardado", "-", saved),
-                 ("buffer", "Reserva", "-", buffer)]
+        tag = " (propuesta)" if proposal else ""
+        lines = [("came_in", "Entró", "+", came_in), ("own_payments", f"Tus pagos{tag}", "-", own),
+                 ("support", f"Apoyo{tag}", "-", support), ("saved", f"{'Ahorro' if proposal else 'Guardado'}{tag}", "-", saved),
+                 ("buffer", f"Reserva{tag}", "-", buffer)]
         if spent > 0:
             lines.append(("expenses", "Gastos", "-", spent))
         if pending_ok > 0:
@@ -463,7 +497,7 @@ class Presenter:
 
         items, by_purpose = [], []
         for r in rows:
-            if r["kind"] != "support_transfer" or r["status"] != "executed":
+            if r["kind"] != "support_transfer" or r["status"] not in done:
                 continue
             ben = L.beneficiary(r["beneficiary_id"]) if r["beneficiary_id"] else None
             name = ben["display_name"] if ben else "tu beneficiario"
@@ -478,12 +512,13 @@ class Presenter:
             expense_items=[(d["label"], d["amount"]["display"]) for d in by_category],
             pending_ok=_usd(pending_ok)["display"] if pending_ok > 0 else None,
             to_split=_usd(to_split)["display"] if to_split > 0 else None, free_label=free_label,
-            free=_usd(free)["display"])
+            free=_usd(free)["display"], proposal=proposal)
         return {
             "month": month, "came_in": _usd(came_in), "own_payments": _usd(own), "support": _usd(support),
             "saved": _usd(saved), "buffer": _usd(buffer), "expenses": _usd(spent), "expenses_by_category": by_category,
             "pending_ok": _usd(pending_ok), "to_split": _usd(to_split),
-            "free": _usd(free), "free_label": free_label,
+            "free": _usd(free), "free_label": free_label, "proposed": _usd(proposed),
+            "data_source": "belo_real" if proposal else "simulated", "proposal_mode": proposal,
             "lines": [{"key": k, "label": label, "sign": sign, "amount": _usd(v)} for k, label, sign, v in lines],
             "yield": await self.yield_json(space_id, month), "support_by_purpose": by_purpose, "text": text,
         }

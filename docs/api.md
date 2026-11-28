@@ -71,8 +71,9 @@ Los 422 añaden `details: [{ "path": "...", "code": "..." }]` dentro de `error`.
 | 404 | `NOT_FOUND` | No existe **o es de otro espacio**; `/demo/*` si el proveedor no es el simulado; el webhook con secreto inválido |
 | 405 | `METHOD_NOT_ALLOWED` | Método no soportado |
 | 409 | `APPROVAL_ALREADY_DECIDED`, `APPROVAL_EXPIRED`, `AGENT_PAUSED`, `MANDATE_VERSION_CONFLICT`, `DESTINATION_ALREADY_VERIFIED`, `DESTINATION_EXISTS`, `TELEGRAM_DISABLED`, `CARD_DECLINED` | Carreras, estados finales y configuración |
+| 409 | `ALREADY_DECIDED`, `PROPOSAL_EXPIRED`, `PROPOSAL_CHANGED`, `NOT_AWAITING_CODE`, `CODE_WINDOW_CLOSED`, `CODE_ATTEMPTS_EXHAUSTED` y los códigos de la política de movimientos (ver «Mover el ahorro a una alcancía») | Solo en `/vault-moves` |
 | 413 | `PAYLOAD_TOO_LARGE` | Cuerpo de más de 16 KB (el webhook no responde 413; ver abajo) |
-| 422 | `VALIDATION_ERROR`, `MANDATE_INVALID`, `DESTINATION_INVALID` | Cuerpo inválido, plan no firmable o destino no registrable |
+| 422 | `VALIDATION_ERROR`, `MANDATE_INVALID`, `DESTINATION_INVALID`, `INVALID_CODE_FORMAT` | Cuerpo inválido, plan no firmable, destino no registrable o código que no son de 4 a 10 dígitos |
 | 429 | `RATE_LIMITED` | Límite de frecuencia; incluye `Retry-After` |
 | 500 | `INTERNAL_ERROR` | Fallo no controlado; la traza va al log, nunca a la respuesta |
 | 502 | `BELO_UNAVAILABLE` | No se pudo leer belo |
@@ -93,15 +94,29 @@ Los 422 añaden `details: [{ "path": "...", "code": "..." }]` dentro de `error`.
 
 | Método y ruta | Respuesta | Notas |
 |---|---|---|
-| `GET /state` | `AppState` | Saldos, mes, período, aprobaciones pendientes, estado del LLM y de Telegram, versión del plan |
-| `GET /feed?limit=50` | `{intents: Intent[]}` | De 1 a 200, más nuevo primero |
+| `GET /state` | `AppState` | Saldos, mes, período, aprobaciones pendientes, estado del LLM y de Telegram, versión del plan y de dónde salen los datos (`data_source`, `proposal_mode`; ver abajo) |
+| `GET /feed?limit=50` | `{intents: Intent[]}` | De 1 a 200, más nuevo primero. En modo propuesta, las líneas del corte llegan con estado `proposed` (o `expired` si ya venció su mes) |
 | `GET /period` | `PeriodView` | Cobros sin repartir, próximo corte y vista previa de lo que haría un corte ahora. No escribe |
 | `GET /cuts?limit=20` | `{cuts: CutRunBrief[]}` | De 1 a 100 |
 | `GET /cuts/{id}` | `CutRun` | El detalle de un corte, con sus intenciones en orden de ejecución |
-| `GET /summary?month=YYYY-MM` | `MonthInSimple` | «Tu mes, en simple»; por defecto el mes en curso del espacio |
+| `GET /summary?month=YYYY-MM` | `MonthInSimple` | «Tu mes, en simple»; por defecto el mes en curso del espacio. Incluye `data_source`, `proposal_mode` y `proposed` (ver abajo) |
 | `GET /expenses?month=YYYY-MM` | `ExpensesView` | Gastos categorizados del mes |
 | `GET /health` | `{db, price_feed, llm, llm_model, provider, telegram}` | Estado interno |
 | `GET /api/health` | `{status: "ok"}` | Sonda para Docker; está fuera de `/api/v1` |
+
+#### De dónde salen los datos: `data_source` y `proposal_mode`
+
+`GET /state` y `GET /summary` dicen si los números son simulados o de tu belo real:
+
+| Campo | Valores | Significado |
+|---|---|---|
+| `data_source` | `"simulated"` o `"belo_real"` | `belo_real` solo en una cuenta `owner` con belo vinculado (o con movimientos reales ya observados). La demo y las cuentas sin belo son siempre `simulated` |
+| `proposal_mode` | `true` o `false` | `true` cuando `data_source` es `belo_real`: el corte reparte pero **no mueve dinero**; cada línea es una propuesta |
+
+En `GET /state`, `simulated` es `false` en modo real. En `GET /summary` hay además `proposed`, un `Money` con
+lo que está repartido solo como propuesta, y las líneas de pagos, apoyo, ahorro y reserva llevan «(propuesta)»
+en su etiqueta. Lo propuesto cuenta como repartido para calcular lo que te queda libre y se sigue
+mostrando como propuesta, no como ejecutado.
 
 ### Plan, cuentas de destino y gastos
 
@@ -183,6 +198,41 @@ Existe solo para espacios `owner` y solo si el servidor tiene una `BELO_TOKEN_KE
 
 Cupos por espacio: `connect` 10 y `summary` 30, cada uno en ventanas de 10 minutos.
 
+### Mover el ahorro a una alcancía
+
+Existe solo para el espacio `owner` que el servidor habilitó con `VAULT_MOVES_SPACE_ID`. Con la función
+apagada (el valor por defecto), para cualquier otro espacio y en la demo, **todas** estas rutas responden
+404. Los `POST` exigen sesión, `X-CSRF-Token` y `Origin`, como el resto. Los montos viajan como enteros
+en centavos (`*_minor`), no como `Money`. El detalle del proceso está en
+[integracion-belo-mcp.md](integracion-belo-mcp.md#mover-el-ahorro-a-una-alcancía-fase-2).
+
+| Método y ruta | Cuerpo | Notas |
+|---|---|---|
+| `GET /vault-moves` | — | Resumen: `link_present`, `vaults` (la fijada), `sources` (ahorros que se pueden mover, con el monto que se movería), `moves`, `paused`, `per_move_cap_minor` y `first_time_cap_minor` |
+| `GET /vault-moves/vaults` | — | `{vaults}`: las alcancías de belo en USDT o USDC, leídas ahora. 502 `BELO_UNAVAILABLE` si no se pueden leer. 30 cada 10 minutos por espacio |
+| `POST /vault-moves/vaults/pin` | `{vault_ref}` | Fija la alcancía de destino. 409 si ya no aparece o no es USDT/USDC |
+| `POST /vault-moves` | `{source_intent_id}` | Propone mover un ahorro. Devuelve el movimiento en `proposed`, con su `proposal_sha256`. Vence a los 15 minutos. 20 cada 10 minutos |
+| `POST /vault-moves/{id}/decision` | `{decision: "approve" \| "reject", proposal_sha256}` | Firma 1. Con `approve`, inicia el depósito en belo si la política lo permite. 409 si el hash no coincide, ya se decidió o venció |
+| `POST /vault-moves/{id}/code` | `{code}` (de 4 a 10 dígitos) | Firma 2 (variante en que el código se escribe en Elo). 10 cada 10 minutos |
+| `GET /vault-moves/{id}` | — | Estado del movimiento; si sigue abierto, Elo consulta a belo respetando una espera creciente |
+
+Un movimiento (`VaultMove`) trae `id`, `status`, `source_intent_id`, `amount_minor`,
+`source_amount_minor`, `currency`, `vault_label`, `first_time`, `proposal_sha256`, `expires_at` y, según el
+estado, `second_factor` (`code_in_elo` o `approve_in_belo`), `code_window_ends_at`, `code_attempts_left`,
+`reason_code` y `codes` (los códigos de la política que lo bloquearon, también como `details` del 409).
+
+`status` es uno de: `proposed`, `expired`, `rejected`, `approved`, `blocked`, `submitting`,
+`awaiting_code`, `settling`, `succeeded`, `reconciled`, `mismatch`, `failed`, `unknown`. Se **deriva** del
+registro; no se guarda. La pantalla lo reduce a cuatro: pendiente, confirmado, fallido y «en revisión»
+(`unknown` y `mismatch`).
+
+Códigos de bloqueo de la política (409): `VAULT_MOVES_DISABLED`, `GLOBAL_KILL_SWITCH`, `PAUSED`,
+`VAULT_MOVES_PAUSED`, `WRITE_LINK_MISSING`, `WRITE_SCOPE_NOT_ALLOWED`, `SOURCE_NOT_EXECUTED_SAVINGS`,
+`SOURCE_BEFORE_WRITE_LINK`, `SOURCE_ALREADY_MOVED`, `VAULT_NOT_PINNED`, `VAULT_NOT_FOUND_NOW`,
+`VAULT_CURRENCY_NOT_SUPPORTED`, `PROPOSAL_CHANGED`, `INVALID_AMOUNT`, `OVER_FIRST_TIME_CAP`,
+`OVER_PER_MOVE_CAP`, `OVER_DAILY_CAP`, `OVER_MONTHLY_CAP`, `MOVE_IN_FLIGHT`, `BALANCE_UNKNOWN` e
+`INSUFFICIENT_BALANCE`.
+
 ### Controles de demo
 
 Solo funcionan con el proveedor simulado; con otro, responden 404.
@@ -209,6 +259,7 @@ Ventana deslizante en memoria, válida con un solo worker.
 | Invitaciones de Telegram | 10 por hora por sesión |
 | Texto libre por Telegram | 10 por hora por chat |
 | `/belo/connect` y `/belo/summary` | 10 y 30 cada 10 minutos por espacio |
+| `/vault-moves`: alcancías, proponer y código | 30, 20 y 10 cada 10 minutos por espacio |
 
 La IP se guarda solo como hash con la sal de sesión. Detrás de Caddy, el backend toma la IP real del
 encabezado `X-Forwarded-For` únicamente si viene de la subred interna del compose.

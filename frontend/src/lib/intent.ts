@@ -42,6 +42,8 @@ export function badgeFor(i: Intent): BadgeStatus {
       return "hecho";
     case "pending_approval":
       return "visto";
+    case "proposed":
+      return "propuesta";
     case "blocked":
     case "failed":
       return "bloqueado";

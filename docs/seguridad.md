@@ -38,6 +38,9 @@ cubierto en `backend/tests`.
 9. **Registro append-only** con triggers de base de datos.
 10. **El mismo guardián para web y Telegram.** Hay una sola función para decidir aprobaciones; el canal solo
     cambia cómo se autentica quien decide.
+11. **El dinero real solo sale con tu doble firma.** Sobre datos reales de belo, el corte solo propone. Mover
+    el ahorro a una alcancía propia exige tu aprobación en la web y el código de belo, y está apagado por
+    defecto ([ver más abajo](#escritura-en-belo-mover-el-ahorro-a-una-alcancía)).
 
 ## El guardián de tres estados
 
@@ -183,7 +186,7 @@ tienen camino desde Telegram.
 |---|---|
 | Robo de tokens en reposo | Se guardan **cifrados con Fernet**, con la llave `BELO_TOKEN_KEY` del entorno, en `belo_link.sqlite`. Sin llave válida la función queda apagada; nunca se guardan en claro. El `verifier` PKCE también va cifrado y el `state` solo como hash |
 | Tokens en el frontend o en logs | No salen del módulo `mcp_link`. Los errores del MCP se registran por tipo, sin cuerpo; las formas inesperadas, solo con nombres de campo |
-| Mover dinero por esta vía | No existe: los permisos pedidos son de lectura y el lector rechaza cualquier herramienta fuera de una lista cerrada de tres |
+| Mover dinero por esta vía | No existe: los permisos pedidos son de lectura y el lector rechaza cualquier herramienta fuera de una lista cerrada de tres. La escritura es otro camino, con otra llave y otras guardas (ver la sección siguiente) |
 | CSRF del callback (conectar el belo de la víctima al espacio del atacante) | `state` aleatorio de un solo uso (10 minutos) ligado en el servidor a un espacio, **más** una cookie propia puesta al pedir la conexión. Sin las dos, el código no se canjea |
 | Intercepción del código | PKCE con S256, `resource` fijado por los metadatos y cliente público (sin secreto) |
 | Endpoints falsos | Salen de los metadatos publicados, deben ser `https` y no se siguen redirecciones |
@@ -192,6 +195,47 @@ tienen camino desde Telegram.
 `BELO_TOKEN_KEY` es un secreto. Si se pierde o cambia, los vínculos guardados dejan de poder leerse y cada
 persona tiene que reconectar. Desconectar borra los tokens guardados; belo no publica un endpoint de
 revocación, así que el acceso se retira también desde la cuenta de belo.
+
+## Escritura en belo: mover el ahorro a una alcancía
+
+**Estado honesto:** está construida y **apagada por defecto** (`VAULT_MOVES_ENABLED=0`). Se probó contra un
+adaptador falso, no contra belo real. Lo que mueve es una sola cosa: el depósito del ahorro en una alcancía
+tuya, en USDT o USDC. Estas guardas existen para que, el día que se encienda, un error, un mensaje o una
+caída no puedan mover más de lo que firmaste.
+
+| Guarda | Qué hace |
+|---|---|
+| Doble firma | Tu aprobación en la web del hash exacto de la propuesta (firma 1) y el código que belo manda a tu correo (firma 2). Ni el modelo, ni Telegram, ni un agente pueden dispararlo |
+| Un solo espacio | Solo el `owner` de `VAULT_MOVES_SPACE_ID`. Cualquier otro, y la demo, reciben 404 |
+| Lista blanca de herramientas | Se llaman únicamente las herramientas fijadas en `BELO_WRITE_TOOLS`, por nombre exacto. Lo que no está en la lista no se llama; no hay lista de prohibidas |
+| Hash del esquema | Antes de cada llamada, Elo pide la lista de herramientas a belo y compara el hash del `inputSchema` con el fijado. Si cambió, `WRITE_SCHEMA_DRIFT` y no se llama |
+| Argumentos de forma exacta | Los arma el código con exactamente las claves declaradas (más constantes fijas): sin campos de más ni de menos. Los montos viajan como texto decimal («1.00»), salvo que el esquema declare un número |
+| Permisos mínimos | El vínculo de escritura pide solo `vaults:read vaults:write` y nunca `offline_access`. Al importarlo se rechaza todo permiso fuera de ese conjunto (y de las dos lecturas que Elo ya usa), y no hay permisos de transferencia ni de swaps. Un permiso de más deja `scope_rejected` en el registro |
+| Token que no se renueva | El token de escritura dura lo que dura; se vuelve a vincular. Un token ilegible o vencido cuenta como «sin vínculo» |
+| Topes | Por operación, por 24 horas móviles y por mes (`VAULT_PER_MOVE_CAP`, `VAULT_DAILY_CAP`, `VAULT_MONTHLY_CAP`). Sin valor valen 0: **por defecto no se mueve nada**. Se calculan desde el registro, no desde memoria |
+| Modo «primera vez» | Mientras no haya movimientos conciliados (`VAULT_FIRST_TIME_COUNT`), el tope es `VAULT_FIRST_TIME_CAP`: 1.00 por defecto |
+| Nunca reintenta una escritura | `initiate` y `confirm` se envían una sola vez, con clave de idempotencia. No hay bucle ni renovación en ese camino. Lo que falla **antes** de enviar queda como «no salió»; lo que falla después es ambiguo |
+| Lo «unknown» cuenta como gastado | Desde el inicio, un movimiento cuenta contra los topes y bloquea al siguiente salvo que belo diga que falló. Una respuesta ilegible, un tiempo agotado o un estado desconocido nunca se vuelven `success` ni `failed` |
+| Solo belo cierra | `succeeded` y `failed` salen únicamente del estado que belo informa (o de la resolución auditada de un operador). El mapeo de estados es cerrado y distingue mayúsculas |
+| Respuestas hostiles | Se decodifican con tope de 64 KB y 32 niveles de profundidad antes de interpretarse |
+| Llave de escritura aparte | `BELO_WRITE_TOKEN_KEY` debe ser distinta de `BELO_TOKEN_KEY`; si son iguales, el backend no arranca. Solo la configuración y el firmante la nombran (lo comprueba un test) |
+| Firmante aislado | Solo `apoyo.vault_moves` importa al firmante (`apoyo.belo_write`) y solo la raíz de composición importa al servicio. La API conoce un contrato sin E/S (`apoyo.vault_contract`). El LLM, Telegram, la API, el lector de belo, el guardián y el pipeline no lo alcanzan, ni directa ni transitivamente. Lo verifica un test con sondas negativas |
+| Interruptor general | Se relee en la transacción del inicio, justo antes de llamar a belo y antes de enviar el código |
+| Política que evalúa todo | Dos veces (al proponer y justo antes de iniciar) y con lecturas frescas de belo: alcancía presente y de la moneda correcta, saldo suficiente, ahorro de origen vigente y posterior al vínculo, sin otro movimiento en curso |
+| Código del correo | Pasa por memoria hacia belo. No se guarda, no se registra y no aparece en los errores. 3 intentos y una ventana acotada |
+| Conciliación | Tras un éxito, la alcancía debe haber subido al menos el monto movido. Si no, queda `mismatch` y los movimientos reales del espacio se pausan hasta que un operador los reanude |
+| Registro propio, append-only | `belo_moves.sqlite` guarda decisiones, veredictos, inicios y eventos con triggers que impiden editar o borrar (ver [datos.md](datos.md)) |
+
+Códigos con los que la política bloquea (parte del contrato): `VAULT_MOVES_DISABLED`, `GLOBAL_KILL_SWITCH`,
+`PAUSED`, `VAULT_MOVES_PAUSED`, `WRITE_LINK_MISSING`, `WRITE_SCOPE_NOT_ALLOWED`,
+`SOURCE_NOT_EXECUTED_SAVINGS`, `SOURCE_BEFORE_WRITE_LINK`, `SOURCE_ALREADY_MOVED`, `VAULT_NOT_PINNED`,
+`VAULT_NOT_FOUND_NOW`, `VAULT_CURRENCY_NOT_SUPPORTED`, `PROPOSAL_CHANGED`, `INVALID_AMOUNT`,
+`OVER_FIRST_TIME_CAP`, `OVER_PER_MOVE_CAP`, `OVER_DAILY_CAP`, `OVER_MONTHLY_CAP`, `MOVE_IN_FLIGHT`,
+`BALANCE_UNKNOWN` e `INSUFFICIENT_BALANCE`.
+
+Lo que falta decir en voz alta: estas guardas están probadas con un adaptador falso. Los nombres de las
+herramientas, la forma de las respuestas y la variante del código (escribirlo en Elo o aprobar en belo)
+los confirma la primera prueba real, con el tope de 1.00.
 
 ## Límites de frecuencia y abuso de la demo
 
@@ -213,7 +257,9 @@ Los valores no van al repositorio: viven en el entorno del servidor o en un gest
 | `DEEPSEEK_API_KEY` (o la clave del proveedor LLM elegido) | Llamadas al modelo |
 | `TELEGRAM_BOT_TOKEN` | API del bot |
 | `TELEGRAM_WEBHOOK_SECRET` | Autentica el webhook |
-| `BELO_TOKEN_KEY` | Cifra los tokens de belo |
+| `BELO_TOKEN_KEY` | Cifra los tokens de lectura de belo |
+| `BELO_WRITE_TOKEN_KEY` | Cifra el token de escritura de belo; distinta de la anterior (solo si prendes la fase 2) |
+| `BELO_WRITE_TOOLS` | No es un secreto en sí, pero define qué herramientas de escritura se llaman: trátalo como configuración sensible |
 
 Con `TELEGRAM_MODE` distinto de `off` y sin su token (o sin el secreto del webhook en ese modo), el backend
 no arranca.
@@ -229,6 +275,11 @@ Son decisiones conscientes, no omisiones:
 - El cierre de sesión solo borra la cookie; una cookie copiada vale hasta que caduca (12 horas).
 - El umbral de aprobación es **por movimiento**. Con cortes frecuentes, un apoyo ya firmado puede salir en
   varias partes bajo el umbral; el monto, el beneficiario y la cuenta verificada siguen siendo los firmados.
+- La escritura en belo (fase 2) no se probó contra belo real. Con el flag apagado, que es el valor por
+  defecto, no existe camino de escritura; encenderla con dinero real es una decisión de la persona
+  operadora, empezando por el tope de la primera vez.
+- Un movimiento que queda en `unknown` y nadie resuelve sigue contando como gastado: bloquea los
+  siguientes hasta que un operador lo cierre a mano tras mirar belo.
 - Un aviso de Telegram que falla no se reintenta; la web muestra lo mismo.
 - Un espacio demo vinculado a un Telegram real recibe avisos de dinero simulado, rotulados como tal.
 

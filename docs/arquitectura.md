@@ -34,7 +34,9 @@ flowchart LR
     DB[("Registro SQLite append-only")]
     LLM["Modelo de lenguaje (API compatible con OpenAI)"]
     SIM["Simulador de belo"]
-    MCP["MCP de belo (solo lectura)"]
+    MCP["MCP de belo (lectura)"]
+    VM["Movimientos a una alcancía (apagado por defecto)"]
+    WR["Firmante belo_write"]
 
     PWA --> CADDY --> API
     TG --> CADDY --> BOT
@@ -53,6 +55,9 @@ flowchart LR
     GUARD --> EXEC
     EXEC --> SIM
     API -. lectura .-> MCP
+    API -- contrato --> VM
+    VM --> WR
+    WR -. escritura .-> MCP
     PIPE --> DB
     GUARD --> DB
     VER --> DB
@@ -74,11 +79,14 @@ ejecutor, ni del bot al pipeline. Esas ausencias están impuestas por tests (ver
 | Guardián | `backend/apoyo/guardian` | Veredictos, aprobaciones, recomprobación justo antes de ejecutar y llamada al ejecutor |
 | Ejecutor | `backend/apoyo/executor` | El único que invoca la operación sobre belo |
 | Pipeline | `backend/apoyo/pipeline` | `run_cut`: orquesta un corte y es el único que crea intenciones de pago |
-| Scheduler | `backend/apoyo/scheduler` | Tarea asyncio del ciclo de vida: sincroniza, caduca aprobaciones y dispara los cortes que tocan |
+| Scheduler | `backend/apoyo/scheduler` | Tarea asyncio del ciclo de vida: sincroniza, caduca aprobaciones y dispara los cortes que tocan. Los cortes de demo vencidos de todos los espacios corren primero, antes de categorizar gastos con el modelo, para que el «Simular corte» de una persona no espere a otra |
 | Verificación | `backend/apoyo/verification` | Palabra secreta del destinatario: normalizar, hash con scrypt, rondas e intentos |
 | Agente y LLM | `backend/apoyo/agent`, `llm` | Borrador del plan, clasificación de mensajes y categoría de gastos; cliente compatible con OpenAI, por defecto DeepSeek |
 | Telegram | `backend/apoyo/telegram` | Bot (polling o webhook), invitaciones, avisos y bandeja de salida |
-| Belo | `backend/apoyo/belo` | Puerto de lectura y operación, simulador, cliente MCP de solo lectura y herramienta de operador |
+| Belo | `backend/apoyo/belo` | Puerto de lectura y operación, simulador, cliente MCP de solo lectura, datos reales con su modo propuesta (`real.py`) y herramienta de operador |
+| Contrato de movimientos | `backend/apoyo/vault_contract` | Tipos y un puerto (`VaultMovesPort`) que es lo único que la API conoce de mover el ahorro. Sin E/S, sin llaves, sin cliente de belo |
+| Movimientos a una alcancía | `backend/apoyo/vault_moves` | Política pura de movimientos reales, servicio (proponer, firma 1, inicio, código, sondeo, conciliación), registro propio `belo_moves.sqlite` y comando de operador. Con el flag apagado no se construye ni abre nada |
+| Firmante | `backend/apoyo/belo_write` | Único camino de escritura hacia belo: lista blanca de herramientas con hash del esquema, adaptador MCP, cifrado del token de escritura y un adaptador falso para tests |
 | Gastos | `backend/apoyo/expenses` | Categoriza lo que pagas con la tarjeta y lo deja a disposición de «Tu mes» |
 | Cuentas | `backend/apoyo/auth` | Verifica ID tokens de Firebase en el servidor |
 | API | `backend/apoyo/api` | Routers, sesión, CSRF, límites de frecuencia y formato de errores |
@@ -96,6 +104,12 @@ cruza una línea prohibida. Las tres que sostienen el diseño:
    pipeline. Un mensaje de chat no puede crear un pago; recibe el guardián y el verificador como puertos.
 3. `Ledger.insert_intent` solo se llama desde el pipeline. Toda intención de pago nace de un corte, y todo
    corte de un plan firmado.
+
+Y una cuarta, `backend/tests/test_import_boundaries_signer.py`, que aísla al firmante: solo
+`apoyo.vault_moves` importa a `apoyo.belo_write`, y solo la raíz de composición importa a `vault_moves`. La
+API, el LLM, Telegram, el lector de belo, el guardián y el pipeline no lo alcanzan, ni directa ni
+transitivamente. La API habla con el servicio a través de `apoyo.vault_contract`. Cada forma de import tiene
+su sonda negativa.
 
 ## Un corte, de punta a punta
 
@@ -172,12 +186,24 @@ quien decide. Si dos canales deciden lo mismo, el segundo recibe un 409.
   `BEGIN IMMEDIATE`.
 - scrypt es CPU: el hash de la palabra secreta corre en un hilo para no frenar el event loop.
 
-## Dos proveedores de belo detrás del mismo puerto
+## Belo: simulador, lectura real y escritura apagada
 
-`apoyo.belo` separa **leer** de **operar**. En la demo y en las cuentas propias, ambos los atiende un
-**simulador** con su propia base SQLite. Aparte, las cuentas propias pueden conectar su belo real mediante
-el MCP, pero solo para **leer** y solo para mostrarlo en la tarjeta «Tu belo»; ese camino no alimenta al
-guardián ni al ejecutor. Los detalles están en [integracion-belo-mcp.md](integracion-belo-mcp.md).
+`apoyo.belo` separa **leer** de **operar**. Hay tres situaciones:
+
+- **Demo.** Ambos los atiende un **simulador** con su propia base SQLite.
+- **Cuenta propia con belo vinculado (modo real).** La lectura va a belo por MCP: un `RoutedReader` decide,
+  por espacio, si leer del simulador o de belo. Los cobros y gastos reales alimentan al observador, el corte
+  reparte sobre ellos y cada línea queda como **propuesta** (`ProposalStore`, en `belo_link.sqlite`): no pasa
+  por el ejecutor y no se mueve dinero. El pipeline solo se bifurca al final del paso de registro: lo
+  planificado se escribe igual y, en modo real, en lugar de evaluar y ejecutar se anotan las propuestas.
+- **Mover el ahorro a una alcancía (fase 2, apagada por defecto).** Un camino aparte: la tarjeta de la web
+  llama a `/api/v1/vault-moves`, la API pasa por el contrato y el servicio de `vault_moves` evalúa la
+  política, registra todo en `belo_moves.sqlite` y, solo entonces, usa al firmante para una llamada a
+  belo. No pasa por el guardián, el pipeline ni el ejecutor: tiene su propia política, su propio registro y
+  su propia doble firma.
+
+Los detalles están en [integracion-belo-mcp.md](integracion-belo-mcp.md) y las guardas en
+[seguridad.md](seguridad.md).
 
 ## Frontend
 
@@ -187,7 +213,13 @@ guardián ni al ejecutor. Los detalles están en [integracion-belo-mcp.md](integ
   plan (que llegan en unidades mínimas) y los porcentajes.
 - Un service worker precachea el cascarón estático; las llamadas a `/api/` nunca se cachean.
 - La pantalla consulta el estado cada 3 s mientras haya una aprobación abierta, algo en ejecución o falten
-  cinco minutos o menos para el corte.
+  cinco minutos o menos para el corte, y cada 1 s mientras espera un corte de demo recién pedido (también
+  consulta de una vez al volver a la pestaña).
+- La animación del corte tiene un presupuesto de 6 s (`frontend/src/lib/revealTiming.ts`): cabe en ese
+  tiempo con cuantas filas tenga el reparto. Las cifras y los textos no dependen de ella.
+- En la Actividad de la cuenta `owner` vive la tarjeta `VaultMoveCard` («Tu ahorro a tu alcancía»). Solo
+  se dibuja si la fase 2 está encendida para ese espacio y hay un vínculo de escritura; si no, la API
+  responde 404 y no aparece.
 
 ## Qué hay en cada contenedor
 

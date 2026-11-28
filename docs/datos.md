@@ -1,7 +1,7 @@
 # Datos
 
-Elo guarda todo en SQLite. Hay tres archivos, cada uno con una responsabilidad distinta, y un diseño que
-parte de una idea simple: **lo que pasó con el dinero no se edita, se registra**.
+Elo guarda todo en SQLite. Hay hasta cuatro archivos, cada uno con una responsabilidad distinta, y un diseño
+que parte de una idea simple: **lo que pasó con el dinero no se edita, se registra**.
 
 ## Los archivos
 
@@ -9,11 +9,12 @@ parte de una idea simple: **lo que pasó con el dinero no se edita, se registra*
 |---|---|
 | `apoyo.sqlite` | El registro del negocio: espacios, planes, cortes, intenciones, veredictos, aprobaciones, ejecuciones, Telegram, palabra secreta y gastos (27 tablas) |
 | `sim_belo.sqlite` | El simulador de belo: saldos, movimientos y operaciones de la demo y de las cuentas propias (3 tablas) |
-| `belo_link.sqlite` | Los vínculos con el belo real: cliente OAuth registrado, estados pendientes y tokens **cifrados**. Vive aparte para que activarlo no obligue a recrear el registro |
+| `belo_link.sqlite` | Los vínculos con el belo real (cliente OAuth registrado, estados pendientes y tokens **cifrados**) y, en el mismo archivo, las **propuestas** del corte sobre datos reales. Vive aparte para que activarlo no obligue a recrear el registro |
+| `belo_moves.sqlite` | El dinero real que Elo mueve a una alcancía: vínculo de escritura cifrado, alcancías fijadas, propuestas, decisiones, inicios y eventos. **Solo existe si prendes la fase 2**; con el flag apagado no se crea ni se abre |
 
-Los tres usan modo WAL, claves foráneas activas y `busy_timeout`. Las tablas del registro son `STRICT`. El
+Todos usan modo WAL, claves foráneas activas y `busy_timeout`. Las tablas del registro son `STRICT`. El
 directorio de datos se controla con `APOYO_DATA_DIR`; cada archivo se puede mover por separado con
-`APOYO_DB_PATH`, `APOYO_SIM_DB_PATH` y `APOYO_BELO_LINK_DB_PATH`.
+`APOYO_DB_PATH`, `APOYO_SIM_DB_PATH`, `APOYO_BELO_LINK_DB_PATH` y `APOYO_BELO_MOVES_DB_PATH`.
 
 ## Registro append-only
 
@@ -70,6 +71,56 @@ Otras restricciones que viven en el esquema y no en el código de la aplicación
 - `destinations` exige por `CHECK` que una cuenta de familiar requiera verificación y una cuenta propia no.
 - Los espacios demo nunca llevan `owner_uid` (`CHECK`).
 
+## Propuestas del corte sobre datos reales (`belo_link.sqlite`)
+
+Cuando una cuenta `owner` corre en modo real, su corte no ejecuta: reparte y deja cada línea como
+propuesta. Ese estado no vive en el registro append-only (cuya huella obligaría a recrearlo) sino en dos
+tablas `STRICT` de `belo_link.sqlite`:
+
+| Tabla | Qué guarda |
+|---|---|
+| `belo_proposal_cut` | Qué cortes (`cut_run_id`) son propuestas, de qué espacio y cuándo se marcaron |
+| `belo_proposal` | Una fila por intención del corte: `state` (`proposed`, `converted` o `dismissed`), `valid_until` (el fin del mes de negocio del corte), una referencia de ejecución opcional y las fechas |
+
+El estado visible se **superpone** al derivado del registro: lo que el registro ve como `queued` y es una
+propuesta abierta se muestra como `proposed`; si ya pasó `valid_until`, como `expired` (derivado, no se
+escribe), y una descartada como `rejected`. Mientras la fila está en `proposed`, el guardián se niega a
+ejecutarla porque solo avanza lo `queued`. Hoy nada sale de `proposed`: las transiciones a `converted` y
+`dismissed` existen en el esquema, pero ningún camino las escribe todavía.
+
+Las intenciones y los cobros reales sí van al registro principal, como siempre: los movimientos observados
+de belo real se guardan con proveedor `mcp`, y de cada uno solo el tipo, la moneda de origen y el monto
+exacto, nunca la respuesta entera de belo.
+
+## Movimientos reales a una alcancía (`belo_moves.sqlite`)
+
+Es dinero real, así que va aparte del registro principal y con las mismas reglas: todo `STRICT`, montos en
+enteros (centavos de la moneda de la alcancía) y **append-only por triggers**, con una sola excepción
+(`write_link`, que se borra al desconectar).
+
+| Tabla | Qué guarda |
+|---|---|
+| `write_link` | El token de escritura **cifrado** con `BELO_WRITE_TOKEN_KEY`, su permiso y cuándo se vinculó. Una fila por espacio |
+| `link_events` | Cada vinculación, desvinculación o permiso rechazado |
+| `pinned_vaults` | La alcancía de destino que fijaste y con qué sesión; la vigente es la última |
+| `vault_moves` | La propuesta, inmutable: ahorro de origen (`source_intent_id` único: un ahorro, un movimiento), alcancía, montos, moneda, «primera vez», `proposal_sha256` y vencimiento |
+| `vault_move_verdicts` | Cada evaluación de la política (etapas `proposal` y `pre_initiate`) con sus códigos y el estado que usó |
+| `vault_move_decisions` | Tu firma 1 (o el vencimiento por sistema). Una por movimiento |
+| `vault_move_starts` | El inicio: veredicto que lo permitió y clave de idempotencia (única). **Desde aquí cuenta como gastado** |
+| `vault_move_events` | Lo que informa belo: resultado del depósito, código enviado (sin el código), confirmación, sondeos, conciliación y resolución del operador |
+| `vault_move_pauses` | Pausas y reanudaciones de los movimientos del espacio (por discrepancia en la conciliación o por el operador) |
+
+Como en el registro principal, **no hay una columna de estado**: el estado de un movimiento se deriva de
+estas filas con una sola función (`vault_moves/state.py`), con la hora como parámetro. Dos reglas la
+gobiernan: solo belo cierra (`succeeded` o `failed` salen de un evento con ese estado informado por belo, o
+de una resolución del operador) y, desde el inicio, un movimiento cuenta como gastado salvo que esté
+`failed`. Lo ilegible o no reconocido queda `unknown`. La única excepción es un depósito que nunca salió
+hacia belo (el interruptor o una guarda lo frenaron antes de enviar): se cierra como `failed`, porque Elo
+sabe con certeza que no hubo llamada.
+
+`tables_missing_append_only` de este archivo hace lo mismo que el del registro: lista las tablas que
+perdieron alguno de sus dos triggers.
+
 ## Dinero: enteros y `Decimal`, nunca `float`
 
 | Qué | Cómo se guarda |
@@ -120,5 +171,8 @@ migración la escribes tú: el proyecto no incluye herramientas de migración.
 - Correos de las cuentas: solo el `uid` de Firebase y un nombre para saludar.
 - La palabra secreta y lo que responde el familiar: solo el hash y si coincidió.
 - El texto de los mensajes de Telegram, ni nombres de usuario: solo `telegram_user_id` y `chat_id`.
-- Tokens de belo en claro: se guardan con Fernet y la llave sale del entorno.
+- Tokens de belo en claro: se guardan con Fernet y la llave sale del entorno. El de lectura usa
+  `BELO_TOKEN_KEY` y el de escritura una llave distinta, `BELO_WRITE_TOKEN_KEY`.
+- El código que belo manda por correo: pasa por memoria hacia belo y no se escribe en ninguna tabla ni log;
+  solo queda que hubo un envío y su resultado.
 - Contraseñas: las maneja Firebase; nunca llegan al backend.
