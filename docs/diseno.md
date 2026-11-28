@@ -156,12 +156,27 @@ Las rutas son por hash. Hay cinco pantallas, más la de entrada.
 | (sin sesión) | **Entrada** | Elegir entre la demo y tu cuenta (Google o correo y contraseña) |
 | `#/panel` | **Panel** | Próximo corte con su avance, lo cobrado y una vista previa de lo que haría un corte ahora; la meta de ahorro con su rendimiento; «Tu mes, en simple»; avisos de pausa y de OK pendientes; las tarjetas «Conectar Telegram» y «Prueba a Elo en un minuto» (con los controles de la demo); en tu cuenta, además, «Tu belo» |
 | `#/plan` | **Tu plan** | Estado del asistente (con pausa), orden en que se reparte cada corte, umbral de OK y acceso a cambiar el plan en tus palabras |
-| `#/plan/cuentame` | **Cuéntame tu plan** | Escribes tu plan con tus palabras; la IA precarga un formulario editable; lo revisas y lo firmas. Si la IA falla, el formulario queda vacío y se llena a mano. También registra cuentas de destino y su palabra secreta |
+| `#/plan/cuentame` | **Cuéntame tu plan** | Escribes tu plan con tus palabras, o lo dictas con «Dictar mi plan»; la IA precarga un formulario editable; lo revisas y lo firmas. Si la IA falla, el formulario queda vacío y se llena a mano. También registra cuentas de destino y su palabra secreta |
 | `#/actividad` | **Actividad** | El último corte, fila por fila: cada movimiento con su frase, su insignia y su regla. Las aprobaciones pendientes aparecen siempre a la vista |
 | `#/resumen` | **Tu mes** | «Tu mes, en simple»: entró, tus pagos, apoyo, guardado, reserva, gastos y lo que queda libre, con una frase que lo explica y el desglose de gastos por categoría |
 
 Detalles:
 
+- **Dictado en «Cuéntame tu plan»:** «Dictar mi plan» usa la Web Speech API del navegador (`SpeechRecognition` o
+  `webkitSpeechRecognition`) en español latino (`es-419`; si no está, prueba `es-PE` y `es-MX`). Escribe en la
+  caja mientras hablas, con resultados intermedios, y respeta el tope de 600 caracteres (al llegar, se detiene y
+  avisa). Mientras escucha, el botón pasa a «Detener», aparece «Escuchando…» (región `aria-live`) y la caja queda
+  de solo lectura; al parar, el texto es editable y **nunca se envía solo**: «Preparar mi plan» sigue siendo un
+  gesto aparte, con las mismas defensas que el texto escrito. Si el navegador no tiene la API, el botón muestra
+  «Toca el micrófono de tu teclado para dictar» y, en iPhone, «Ajustes → General → Teclado → Dictado». Un permiso
+  de micrófono denegado, sin micrófono o sin red de voz da un mensaje claro (`role="alert"`). La lógica pura vive
+  en `frontend/src/lib/dictation.ts` y el hook en `frontend/src/screens/tell/useDictation.ts`.
+- **Firmar en «Cuéntame tu plan»:** con «Firmar mi plan» apagado, el pie dice «Para firmar:» y lista lo que falta; cada
+  renglón es un botón que abre el campo. Un apoyo entra al plan solo con persona registrada, su cuenta, un monto y un
+  propósito; si no, queda «Pendiente: registra a esta persona para incluirla», no se firma y el pie y la ventana de
+  firma avisan «Se firmará sin: mamá, hermano». El servidor no cambia: rechaza un apoyo a alguien no registrado
+  (`UNKNOWN_BENEFICIARY`) o sin monto, y un envío exige la cuenta confirmada con su palabra secreta. Al preparar el
+  borrador, «mamá» o «alquiler» se emparejan con lo ya registrado solo si hay una única coincidencia; si no, lo eliges tú.
 - **Navegación:** pestañas Panel, Plan, Actividad y Tu mes. «Actividad» lleva una insignia ámbar con el
   número de OK pendientes; «Tu mes» lleva un punto cuando hay un corte nuevo.
 - **Banner de modo demo:** informa «Modo demo · datos simulados» y no lleva botones. Los controles de demo

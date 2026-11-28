@@ -25,8 +25,7 @@ from .conftest import demo_cut
 from .helpers import lucia_rules, make, new_space
 from .test_belo_real import TXS, FakeMcp, link, real_settings, tx  # noqa: F401  (fixtures y helpers del vínculo real)
 
-ARJUN_NOTE = ("Pagué USD {amount} a Arjun por el proyecto. Por banco te habría costado comisión y días; "
-              "por belo, minutos.")
+ARJUN_NOTE = ("Pagué USD {amount} a Arjun por el proyecto. Lo pagué por belo, sin pasar por una transferencia bancaria.")
 FX = {"ARS": FxRate(Decimal("1730"), "belo_public_api"), "PEN": FxRate(Decimal("3.75"), "simulated_fixed")}
 
 

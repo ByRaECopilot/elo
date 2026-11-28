@@ -403,6 +403,23 @@ def test_el_mandato_rechaza_destinos_ajenos_y_campos_desconocidos(app, api):
     assert r.status_code == 422                                                      # monto no entero
 
 
+def test_se_firma_sin_los_apoyos_pendientes_pero_nunca_un_apoyo_a_alguien_sin_registrar_ni_sin_monto(api):
+    version, rules = _rules_json(api)
+    graciela = rules["support"][0]
+    # los apoyos que la persona dejó pendientes no viajan: el plan se firma con lo demás
+    ok = api.post("/mandate", {"base_version": version, "rules": {**rules, "support": []}, "acknowledged_warnings": []})
+    assert ok.status_code == 200 and ok.json()["rules"]["support"] == []
+    # un apoyo a una persona que no está registrada se rechaza
+    ghost = {**graciela, "beneficiary_id": "ben-que-no-existe"}
+    r = api.post("/mandate", {"base_version": 2, "rules": {**rules, "support": [ghost]}, "acknowledged_warnings": []})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "MANDATE_INVALID"
+    assert {"path": "beneficiary_id:ben-que-no-existe", "code": "UNKNOWN_BENEFICIARY"} in r.json()["error"]["details"]
+    # y uno sin monto no pasa ni el esquema
+    r = api.post("/mandate", {"base_version": 2, "rules": {**rules, "support": [{**graciela, "pay_amount_minor": 0}]},
+                              "acknowledged_warnings": []})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
 def test_borrador_sin_modelo_devuelve_formulario_vacio_con_aviso(api):
     r = api.post("/mandate/draft", {"text": "pago mi alquiler y apoyo a mi mamá"})
     assert r.status_code == 200

@@ -644,7 +644,7 @@ class Engine {
     if (it.team && state === "pending_approval")
       return `Preparé ${it.pay.display} para ${who} (${it.purpose}). Supera tu umbral de USD 100,00: necesita tu OK. Queda reservado.`;
     if (it.team)
-      return `Pagué ${it.pay.display} a ${who} por el proyecto. Por banco te habría costado comisión y días; por belo, minutos.`;
+      return `Pagué ${it.pay.display} a ${who} por el proyecto. Lo pagué por belo, sin pasar por una transferencia bancaria.`;
     if (state === "pending_approval")
       return `Preparé ${it.pay.display} (${it.debit.display}) para ${who} (${it.purpose}). Supera tu umbral de USD 100,00: queda reservado y necesito tu OK.`;
     return `Envié ${it.pay.display} (${it.debit.display}) a ${who} para ${it.purpose}. Está bajo tu umbral de USD 100,00: lo hice sola.`;

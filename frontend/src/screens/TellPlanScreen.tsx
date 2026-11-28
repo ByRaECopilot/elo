@@ -1,4 +1,4 @@
-import { ArrowLeft, CircleAlert, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
+import { ArrowLeft, CircleAlert, Mic, Pencil, Plus, Sparkles, Square, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api";
 import type { MandateDraft } from "../api/types";
@@ -7,13 +7,16 @@ import { Notice, Skeleton } from "../components/feedback";
 import { ConfirmDialog, Sheet } from "../components/Sheet";
 import { PageHeader, Screen } from "../components/Shell";
 import { useToast } from "../components/Toast";
+import { MAX_PLAN_CHARS, LISTENING_TEXT } from "../lib/dictation";
 import { fmtMinor, majorToMinor } from "../lib/format";
 import { TEAM_PURPOSE, isTeamRole } from "../lib/team";
 import { useRouter } from "../router";
 import { useStore } from "../store/AppStore";
-import { THRESHOLD_UNSET, THRESHOLD_ZERO, supportTitle, thresholdState } from "./tell/draftText";
+import { EXAMPLE_PLAN, THRESHOLD_UNSET, THRESHOLD_ZERO, supportTitle, thresholdState } from "./tell/draftText";
 import { EditSheet, type Field } from "./tell/EditSheet";
 import { RegisterSheet, type RegisterKind } from "./tell/Register";
+import { pendingSupportNames, supportPendingReason, type IssueTarget } from "./tell/signing";
+import { useDictation } from "./tell/useDictation";
 import {
   EMPTY_FORM,
   draftToForm,
@@ -28,10 +31,9 @@ import {
   type Form,
 } from "./tell/model";
 
-const EXAMPLE =
-  "Pago el alquiler el 5 y el celular el 10. Ayudo a mi mamá y a mi hermano hasta 15 %. Ahorro el 30 % de lo que sobre para volver a Rosario.";
-const PLACEHOLDER = `Ej.: ${EXAMPLE}`;
-const MAX = 600;
+const PLACEHOLDER =
+  "Ej.: Pago el alquiler el 5 y el celular el 10. Ayudo a mi mamá y a mi hermano hasta 15 %. Ahorro el 30 % de lo que sobre para volver a Rosario.";
+const MAX = MAX_PLAN_CHARS;
 const MIN = 10;
 
 type Phase = "idle" | "preparing" | "ready" | "failed";
@@ -136,6 +138,10 @@ export function TellPlanScreen() {
   const [confirmRedo, setConfirmRedo] = useState(false);
   const abort = useRef<AbortController | null>(null);
   const formRef = useRef<HTMLDivElement>(null);
+  const warningsRef = useRef<HTMLElement>(null);
+
+  const dictation = useDictation({ max: MAX, onText: setText });
+  const listening = dictation.listening;
 
   const dirty = text.trim() !== "" || formEdited;
   useEffect(() => {
@@ -153,8 +159,14 @@ export function TellPlanScreen() {
   const issues = useMemo(() => formIssues(form), [form]);
   const pendingReview = warnings.some((w) => !w.done);
   const canSign = dirty && formEdited && issues.length === 0 && !pendingReview && phase !== "preparing";
+  // Con el formulario ya armado y la firma apagada, la pantalla dice qué falta y lleva al campo.
+  const blockers = formEdited && phase !== "preparing" && !canSign ? issues : [];
+  const unsigned = useMemo(
+    () => pendingSupportNames(form, (s) => mandate?.beneficiaries.find((b) => b.id === s.beneficiary_id)?.display_name),
+    [form, mandate],
+  );
   const tooLong = text.length > MAX;
-  const canPrepare = text.trim().length >= MIN && !tooLong && phase !== "preparing";
+  const canPrepare = text.trim().length >= MIN && !tooLong && phase !== "preparing" && !listening;
   const textChanged = preparedText !== null && text !== preparedText && (phase === "ready" || phase === "failed");
 
   const edit = useCallback((t: Target) => {
@@ -223,7 +235,11 @@ export function TellPlanScreen() {
       });
       setDirty(false);
       await Promise.all([refreshMandate(), refreshState()]);
-      toast("Plan firmado. Rige desde tu próximo ingreso.");
+      toast(
+        unsigned.length
+          ? `Plan firmado sin: ${unsigned.join(", ")}. Rige desde tu próximo ingreso.`
+          : "Plan firmado. Rige desde tu próximo ingreso.",
+      );
       setSignOpen(false);
       go("/plan");
     } catch (e) {
@@ -414,12 +430,51 @@ export function TellPlanScreen() {
   const preparing = phase === "preparing";
   const money = (amount: string, cur: string) => (isPositive(amount) ? fmtMinor(majorToMinor(num(amount)), cur) : "Sin definir");
 
+  const fix = (t: IssueTarget | null) => {
+    if (t) edit(t);
+  };
+
   const footer = (
-    <div className="flex items-center justify-between gap-3">
-      <Button onClick={() => go("/plan")}>Cancelar</Button>
-      <Button variant="primary" disabled={!canSign} onClick={() => { setSignError(null); setSignOpen(true); }}>
-        Firmar mi plan
-      </Button>
+    <div>
+      {blockers.length > 0 && (
+        <div className="mb-2 max-h-36 overflow-y-auto">
+          <p className="t-small font-semibold">Para firmar:</p>
+          <ul className="mt-1 space-y-1">
+            {blockers.map((i) => (
+              <li key={i.text}>
+                <button
+                  type="button"
+                  disabled={!i.target}
+                  onClick={() => fix(i.target)}
+                  className="w-full rounded-md border border-border-strong bg-surface px-3 py-1.5 text-left t-small hover:bg-surface-2 disabled:border-transparent disabled:px-0"
+                >
+                  {i.text}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {pendingReview && formEdited && phase !== "preparing" && (
+        <button
+          type="button"
+          onClick={() => warningsRef.current?.scrollIntoView({ behavior: "smooth", block: "center" })}
+          className="mb-2 w-full rounded-md border border-border-strong bg-surface px-3 py-1.5 text-left t-small hover:bg-surface-2"
+        >
+          Lee «Revisa esto» y toca «Entendido» en cada aviso
+        </button>
+      )}
+      {unsigned.length > 0 && formEdited && phase !== "preparing" && (
+        <p role="status" className="mb-2 t-small font-medium">
+          Se firmará sin: {unsigned.join(", ")}.
+        </p>
+      )}
+      <div className="flex items-center justify-between gap-3">
+        <Button onClick={() => go("/plan")}>Cancelar</Button>
+        <Button variant="primary" disabled={!canSign} onClick={() => { setSignError(null); setSignOpen(true); }}>
+          Firmar mi plan
+        </Button>
+      </div>
     </div>
   );
 
@@ -442,7 +497,7 @@ export function TellPlanScreen() {
         id="plan-text"
         rows={5}
         value={text}
-        readOnly={preparing}
+        readOnly={preparing || listening}
         placeholder={PLACEHOLDER}
         onChange={(e) => setText(e.target.value)}
         aria-invalid={tooLong || undefined}
@@ -465,10 +520,30 @@ export function TellPlanScreen() {
       </div>
 
       <div className="mt-3 flex flex-wrap gap-2">
-        <Button compact icon={<Sparkles size={16} aria-hidden />} disabled={preparing} onClick={() => setText(EXAMPLE)}>
+        <Button
+          compact
+          variant={listening ? "primary" : "secondary"}
+          icon={listening ? <Square size={16} aria-hidden /> : <Mic size={16} aria-hidden />}
+          aria-label={listening ? "Detener el dictado" : "Dictar mi plan con el micrófono"}
+          aria-expanded={dictation.supported ? undefined : dictation.help !== null}
+          disabled={preparing}
+          onClick={() => dictation.toggle(text)}
+        >
+          {listening ? "Detener" : "Dictar mi plan"}
+        </Button>
+        <Button compact icon={<Sparkles size={16} aria-hidden />} disabled={preparing || listening} onClick={() => setText(EXAMPLE_PLAN)}>
           Usar ejemplo de Lucía
         </Button>
       </div>
+      {/* Región viva: el lector de pantalla anuncia «Escuchando…», el tope y la ayuda sin que se mueva el foco. */}
+      <div role="status" aria-live="polite" className="mt-2 t-small text-muted empty:hidden">
+        {listening ? LISTENING_TEXT : (dictation.notice ?? dictation.help)}
+      </div>
+      {dictation.error && (
+        <p role="alert" className="mt-2 t-small font-medium text-bloq">
+          {dictation.error}
+        </p>
+      )}
       <Button
         full
         variant="secondary"
@@ -587,7 +662,8 @@ export function TellPlanScreen() {
                   <RuleRow
                     key={s.id}
                     main={supportTitle(who?.display_name, s.hint_name, s.purpose)}
-                    detail={money(s.amount, s.currency)}
+                    detail={supportPendingReason(s) ?? money(s.amount, s.currency)}
+                    empty={supportPendingReason(s) !== null}
                     suggested={suggested.has(s.id)}
                     editLabel={`Editar ${who?.display_name ?? s.hint_name ?? "apoyo"}`}
                     removeLabel={`Quitar ${who?.display_name ?? s.hint_name ?? "apoyo"}`}
@@ -649,7 +725,7 @@ export function TellPlanScreen() {
             </Group>
 
             {warnings.length > 0 && (
-              <section className="mb-3 space-y-2">
+              <section ref={warningsRef} className="mb-3 space-y-2">
                 <h3 className="t-h3">Revisa esto</h3>
                 {warnings.map((w, n) =>
                   w.done ? null : (
@@ -709,6 +785,11 @@ export function TellPlanScreen() {
         <p className="t-body text-muted">
           Desde hoy haré solo lo que está en esta lista. Puedes pausarme o cambiar el plan cuando quieras.
         </p>
+        {unsigned.length > 0 && (
+          <p className="mt-3 t-body font-medium">
+            Se firmará sin: {unsigned.join(", ")}. Esos apoyos no se firman ni se envían hasta que registres a la persona y completes su monto.
+          </p>
+        )}
         {signError && (
           <p role="alert" className="mt-3 t-small font-medium text-bloq">
             {signError}

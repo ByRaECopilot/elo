@@ -239,3 +239,14 @@ async def test_claves_de_mas_se_ignoran_y_no_llegan_al_formulario():
     d = await draft_mandate(ObedientLLM(DraftModel.model_validate_json(raw).model_dump()), "Apoyo a mi mamá con 80 dólares y ahorro 20 %")
     assert d is not None and d.rules["savings"]["surplus_bps"] == 2000
     assert "destination_id" not in json.dumps(d.rules)
+
+
+async def test_la_meta_de_ahorro_pasa_solo_si_el_texto_la_dice():
+    data = {"savings_goal_name": "Viaje a Rosario", "savings_percent": 30, "savings_goal_target_usd": 1200}
+    d = await draft_mandate(ObedientLLM(data), "Ahorro el 30 % de lo que sobre para el viaje a Rosario, meta USD 1.200.")
+    assert d.rules["savings"]["goal_target_minor"] == 120_000
+    assert "savings.goal_target_minor" not in d.missing
+    inventada = await draft_mandate(ObedientLLM(data), "Ahorro el 30 % de lo que sobre para el viaje a Rosario.")
+    assert "goal_target_minor" not in inventada.rules["savings"]
+    assert "savings.goal_target_minor" in inventada.missing
+    assert any("la meta de ahorro" in w for w in inventada.warnings)

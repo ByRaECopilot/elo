@@ -39,7 +39,7 @@ Detalles que importan:
 El `Caddyfile` hace cuatro cosas:
 
 1. Sirve el dominio de `DEMO_DOMAIN` (o `localhost`) con compresión y TLS automático.
-2. Agrega `X-Content-Type-Options`, `Referrer-Policy` y `X-Frame-Options: DENY`; y HSTS solo cuando la
+2. Agrega `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options: DENY` y `Permissions-Policy: microphone=(self)`; y HSTS solo cuando la
    conexión ya es HTTPS.
 3. Envía `/api/*` al backend con un **tope de 16 KB** para el cuerpo, que también aplica a cuerpos por
    fragmentos.

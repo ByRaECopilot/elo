@@ -19,3 +19,10 @@ export function supportTitle(registeredName: string | undefined, hintName: strin
   const who = registeredName ?? (hintName ? `${hintName} (elige a la persona registrada)` : "Beneficiario");
   return purpose ? `${who} · ${purpose}` : who;
 }
+
+/** Plan completo de Lucía (los datos de la demo), como lo diría ella. Cabe en la caja de 600 y no deja nada «sin definir». */
+export const EXAMPLE_PLAN =
+  "Cobro unos USD 2.000 al mes. Pago el alquiler el día 5 (S/ 1.800) y el celular e internet el día 10 (S/ 150). " +
+  "Apoyo a mi mamá Graciela con ARS 90.000 para luz y gas, y a mi hermano Tomás con ARS 200.000 para la cuota de la facultad, " +
+  "hasta 15 % de mi ingreso. Dejo una reserva de USD 300. Ahorro el 30 % de lo que sobre para el viaje a Rosario, " +
+  "meta USD 1.200. Pídeme OK cuando un envío pase de USD 100. Cortes el 15 y a fin de mes a las 18:00.";

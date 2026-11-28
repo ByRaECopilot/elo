@@ -1,6 +1,9 @@
 // Modelo del formulario de "Cuéntame tu plan": texto tecleado (unidades) <-> MandateRules (unidades mínimas).
 import type { MandateDraft, MandateRules, MandateView } from "../../api/types";
 import { majorToMinor, minorToMajor } from "../../lib/format";
+import { matchBeneficiary, matchBiller } from "./matching.ts";
+import { isDay, isPct, isPositive, num } from "./numbers.ts";
+import { signIssues, signableSupport } from "./signing.ts";
 
 type Currency = "PEN" | "ARS" | "USD";
 
@@ -64,10 +67,7 @@ export const EMPTY_FORM: Form = {
   threshold: "",
 };
 
-export const num = (s: string): number => Number(s.trim().replace(",", "."));
-export const isPositive = (s: string) => s.trim() !== "" && Number.isFinite(num(s)) && num(s) > 0;
-export const isPct = (s: string) => isPositive(s) && num(s) <= 100;
-export const isDay = (s: string) => Number.isInteger(num(s)) && num(s) >= 1 && num(s) <= 28 && s.trim() !== "";
+export { num, isPositive, isPct, isDay };
 
 const txt = (minor: number | undefined | null) => (minor == null ? "" : String(minorToMajor(minor)).replace(".", ","));
 const pct = (bps: number | undefined) => (bps === undefined ? "" : String(bps / 100).replace(".", ","));
@@ -91,7 +91,11 @@ export function draftToForm(draft: MandateDraft, view: MandateView): { form: For
         due_day: o.due_day == null ? "" : String(o.due_day),
         amount: txt(o.pay_amount_minor),
         currency: o.pay_currency ?? "PEN",
-        destination_id: o.destination_id || known?.obligations.find((k) => k.key === o.key)?.destination_id || "",
+        destination_id:
+          o.destination_id ||
+          known?.obligations.find((k) => k.key === o.key)?.destination_id ||
+          matchBiller(o.label, view.own_destinations)?.id ||
+          "",
       };
     }),
     // el borrador solo habla de pagos y apoyo: el equipo ya firmado se conserva para no perderlo al reescribir el plan
@@ -106,10 +110,11 @@ export function draftToForm(draft: MandateDraft, view: MandateView): { form: For
     support: (r.support ?? []).map((s) => {
       const id = newId("sup");
       suggested.add(id);
-      const ben = view.beneficiaries.find((b) => b.id === s.beneficiary_id);
+      const ben =
+        view.beneficiaries.find((b) => b.id === s.beneficiary_id) ?? matchBeneficiary(s.beneficiary_name, view.beneficiaries);
       return {
         id,
-        beneficiary_id: s.beneficiary_id ?? "",
+        beneficiary_id: ben?.id ?? "",
         hint_name: s.beneficiary_name,
         purpose: s.purpose ?? "",
         amount: txt(s.pay_amount_minor),
@@ -141,19 +146,8 @@ const MISSING: Record<string, string> = {
 };
 export const missingLabels = (missing: string[]) => missing.map((m) => MISSING[m]).filter(Boolean);
 
-/** ¿Está completo y es coherente para firmar? */
-export function formIssues(f: Form): string[] {
-  const out: string[] = [];
-  if (!f.obligations.length && !f.support.length && !f.team.length) out.push("pagos o apoyo");
-  if (f.obligations.some((o) => !o.label.trim() || !isDay(o.due_day) || !isPositive(o.amount) || !o.destination_id)) out.push("pagos");
-  if (f.team.some((t) => !t.beneficiary_id || !t.project.trim() || !isPositive(t.amount) || !t.destination_id)) out.push("equipo");
-  if (f.support.some((s) => !s.beneficiary_id || !s.purpose.trim() || !isPositive(s.amount) || !s.destination_id)) out.push("apoyo");
-  if (!isPct(f.capPct)) out.push("tope de apoyo");
-  if (!isPositive(f.buffer)) out.push("reserva");
-  if (!f.goalName.trim() || !isPositive(f.goalTarget) || !isPct(f.surplusPct)) out.push("ahorro");
-  if (!isPositive(f.threshold)) out.push("umbral de OK");
-  return out;
-}
+/** Lo que falta para firmar, con el campo al que lleva cada cosa. */
+export const formIssues = signIssues;
 
 /** Reglas a firmar: lo que no está en el formulario (orden, tope por movimiento…) se conserva del plan vigente. */
 export function formToRules(f: Form, base: MandateRules | null, draftRules: MandateDraft["rules"] | null): MandateRules {
@@ -177,7 +171,8 @@ export function formToRules(f: Form, base: MandateRules | null, draftRules: Mand
       pay_amount_minor: majorToMinor(num(t.amount)),
       pay_currency: t.currency,
     })),
-    support: f.support.map((s) => ({
+    // un apoyo sin persona registrada, cuenta o monto no se firma: queda pendiente en el formulario
+    support: signableSupport(f).map((s) => ({
       beneficiary_id: s.beneficiary_id,
       destination_id: s.destination_id,
       purpose: s.purpose.trim(),

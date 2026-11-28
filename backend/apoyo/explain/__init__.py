@@ -30,7 +30,7 @@ class ExplanationFields(BaseModel):
 
 
 PROPOSAL_NOTE = "Elo propone; todavía no mueve dinero en tu belo."
-TEAM_SAVINGS_NOTE = "Por banco te habría costado comisión y días; por belo, minutos."
+TEAM_SAVINGS_NOTE = "Lo pagué por belo, sin pasar por una transferencia bancaria."
 
 
 def _opt(prefix: str, value: str | None, suffix: str = "") -> str:

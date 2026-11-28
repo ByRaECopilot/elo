@@ -30,7 +30,7 @@ se le olvida, o el dinero se va antes de tiempo.
 ## La solución
 
 1. **Plan firmado una vez.** Lucía cuenta su plan en lenguaje natural («Cuéntame tu plan», o escribiéndole
-   al bot) y Elo arma un borrador: sus pagos, a quién apoya, su reserva, su ahorro, los topes y el día y la
+   al bot, o dictándolo con el micrófono del navegador) y Elo arma un borrador: sus pagos, a quién apoya, su reserva, su ahorro, los topes y el día y la
    hora de cada corte. Ella lo revisa y lo firma en el panel. Elo nunca firma por ella.
 2. **Reparto en cortes.** En cada corte, Elo reparte lo cobrado en orden: **pagos → tu equipo → familia →
    reserva → ahorro**. El ahorro se aparta para su meta; la reserva se queda en su cuenta para imprevistos. En la

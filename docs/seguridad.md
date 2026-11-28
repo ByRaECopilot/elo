@@ -122,7 +122,9 @@ Los pagos propios y el ahorro, dentro del plan, no pasan por el umbral de aproba
   la aplicación suma `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'` a las respuestas JSON y
   Caddy pone una CSP propia al HTML (scripts propios y el de Firebase para el acceso con popup, estilos y
   fuentes de Google Fonts, `connect` a la API y a Firebase Auth, sin `object` ni marcos ajenos). Ninguna capa
-  anuncia su versión (`Server`).
+  anuncia su versión (`Server`). Caddy también envía `Permissions-Policy: microphone=(self)`: el micrófono, solo
+  para esta app (el dictado de «Cuéntame tu plan») y para ningún marco ajeno. La CSP no cambia: el reconocimiento
+  de voz lo hace el navegador y no pasa por `connect-src`.
 - Cerrar sesión, o abrir una nueva con `POST /session`, **revoca la anterior en el servidor**: las revocaciones
   viven en `session_revocations.sqlite`, aparte del registro, y sobreviven a un reinicio.
 - Los cuerpos están acotados a 16 KB, tanto en la aplicación como en Caddy.
@@ -292,7 +294,9 @@ instrucciones en inglés, unicode raro) viven en `backend/tests/test_llm_blindaj
 
 ### Qué se envía al proveedor del modelo
 
-Solo el texto que la persona escribe en «Cuéntame tu plan» o en el chat, o el nombre de un comercio. No salen
+Solo el texto que la persona escribe (o dicta) en «Cuéntame tu plan» o en el chat, o el nombre de un comercio.
+El dictado llega como texto a la misma caja y pasa por las mismas defensas; el audio nunca llega a nuestro servidor,
+pero en Chrome y Edge lo procesa el servicio de voz del propio navegador. No salen
 ids, cuentas, palabras secretas ni saldos. El proveedor por defecto es DeepSeek y se cambia con `LLM_BASE_URL` y
 `LLM_MODEL`. Con `LLM_ENABLED=0` o sin clave no sale nada y el producto sigue con formularios.
 
