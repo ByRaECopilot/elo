@@ -68,7 +68,8 @@ def evaluate(
         hit(t.OBLIGATION_ALREADY_COVERED)
     if third and debit > mandate.per_move_cap_minor:
         hit(t.OVER_PER_MOVE_CAP)
-    if third and state.committed_third_party + debit > floor_bps(state.income_month, mandate.support_cap_income_bps):
+    # el tope mensual es del apoyo familiar: lo que se le debe a un colaborador por su trabajo no lo gasta (ni lo recorta)
+    if third and not intent.is_team and             state.committed_third_party + debit > floor_bps(state.income_month, mandate.support_cap_income_bps):
         hit(t.OVER_MONTHLY_SUPPORT_CAP)
     if state.balance is None:
         hit(t.BALANCE_UNKNOWN)

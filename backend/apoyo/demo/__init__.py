@@ -23,6 +23,8 @@ OWNER_TIMEZONE = PERSONAS["owner"]["timezone"]
 # no se reconoce por su nombre a propósito: es la que Elo pregunta.
 DEMO_CARD_PURCHASES: tuple[tuple[str, int], ...] = (("Taxi", 2_500), ("Supermercado", 14_000), ("Inversiones Delta S.A.C.", 6_000))
 DEMO_CARD_CURRENCY = "PEN"
+# Lo que Lucía le debe a Arjun por el proyecto con la agencia de EE. UU. (USD 250,00; supera el umbral de OK de USD 100).
+TEAM_DEMO_AMOUNT_MINOR = 25_000
 
 
 def persona_info(persona_key: str, owner_name: str | None = None) -> dict[str, str]:
@@ -43,6 +45,7 @@ async def seed_persona(ledger: Ledger, controls: DemoControls, space_id: str, no
     add = lambda **kw: ledger.add_destination(space_id=space_id, now=now, **kw)  # noqa: E731
     graciela = ledger.add_beneficiary(space_id, "Graciela", "mamá", now)
     tomas = ledger.add_beneficiary(space_id, "Tomás", "hermano", now)
+    arjun = ledger.add_beneficiary(space_id, "Arjun", "colaborador", now)
     rent = add(kind="biller", address="biller:alquiler-lima", label="Alquiler · Lima", provenance="user_registered",
                beneficiary_id=None)
     phone = add(kind="biller", address="biller:celular-internet", label="Celular e internet",
@@ -51,8 +54,11 @@ async def seed_persona(ledger: Ledger, controls: DemoControls, space_id: str, no
                      provenance="user_registered", beneficiary_id=graciela)
     d_tomas = add(kind="bank_account", address="0170000000000087654321", label="Tomás · Rosario",
                   provenance="user_registered", beneficiary_id=tomas)
-    # las cuentas de los familiares nacen confirmadas (motivo `seed`, sin palabra): la demo arranca lista para cortar
-    for family_destination in (d_graciela, d_tomas):
+    d_arjun = add(kind="belo_tag", address="arjun.designs", label="Arjun · belo", provenance="user_registered",
+                  beneficiary_id=arjun)
+    # las cuentas de los familiares y del colaborador nacen confirmadas (motivo `seed`, sin palabra): la demo arranca
+    # lista para cortar
+    for family_destination in (d_graciela, d_tomas, d_arjun):
         ledger.add_destination_status(space_id=space_id, destination_id=family_destination, status="verified",
                                       reason="seed", secret_id=None, now=now)
     add(kind="own_goal", address="goal:viaje-a-rosario", label="Viaje a Rosario", provenance="system",
@@ -60,7 +66,7 @@ async def seed_persona(ledger: Ledger, controls: DemoControls, space_id: str, no
     rules = MandateRules.model_validate({
         "base_currency": "USD",
         "expected_monthly_income_minor": 200_000,
-        "priority_order": ["obligations", "support", "buffer", "savings"],
+        "priority_order": ["obligations", "team", "support", "buffer", "savings"],
         "obligations": [
             {"key": "rent", "label": "Alquiler", "destination_id": rent, "pay_amount_minor": 180_000,
              "pay_currency": "PEN", "due_day": 5},
@@ -72,6 +78,11 @@ async def seed_persona(ledger: Ledger, controls: DemoControls, space_id: str, no
              "pay_amount_minor": 9_000_000, "pay_currency": "ARS"},
             {"beneficiary_id": tomas, "destination_id": d_tomas, "purpose": "cuota de la facultad",
              "pay_amount_minor": 20_000_000, "pay_currency": "ARS"},
+        ],
+        # «Arjun · diseñador en India»: se le debe por el proyecto con la agencia; el pago sale solo cuando ese cobro entra
+        "team": [
+            {"beneficiary_id": arjun, "destination_id": d_arjun, "project": "Proyecto con agencia",
+             "pay_amount_minor": TEAM_DEMO_AMOUNT_MINOR, "pay_currency": "USD"},
         ],
         "support_cap_income_bps": 1500,
         "buffer_target_minor": 30_000,

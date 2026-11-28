@@ -18,35 +18,47 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import importlib.util
 import json
 import os
 import re
 import secrets
-import subprocess
 import sys
 import tempfile
-import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import urlencode
 
 import httpx
 
 RESOURCE_METADATA_URL = "https://b2b.belo.app/.well-known/oauth-protected-resource"
 SCOPE = "account:read transactions:read vaults:read contacts:read deposits:read offline_access"
 CLIENT_NAME = "Elo"
+HTTP_TIMEOUT = httpx.Timeout(20.0, connect=10.0)
 HOST_ENV = "ELO_SSH_HOST"
 REMOTE = "cd /opt/elo && docker compose exec -T backend python -m apoyo.belo.operator import --space-id {space_id}"
 SPACE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 
-class LinkError(Exception):
-    """Mensaje seguro (nunca lleva tokens, code ni verifier)."""
+def _load_common():
+    """Piezas comunes (servidor de la vuelta, espera, ssh): se cargan por ruta porque con `python -I` el directorio del
+    script no está en `sys.path`."""
+    name = "belo_callback"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name("belo_callback.py"))
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
 
 
-def say(msg: str) -> None:
-    print(msg, flush=True)
+_common = _load_common()
+LinkError = _common.LinkError
+say = _common.say
+make_server = _common.make_server
+stop_server = _common.stop_server
+wait_for_callback = _common.wait_for_callback
 
 
 # ---------------------------------------------------------------------------------------------------- OAuth
@@ -113,44 +125,6 @@ def exchange(http: httpx.Client, ep: dict, client_id: str, redirect_uri: str, co
     return out
 
 
-# ---------------------------------------------------------------------------------------------------- callback
-def make_server(port: int) -> tuple[HTTPServer, dict]:
-    got: dict = {}
-
-    class Handler(BaseHTTPRequestHandler):
-        def do_GET(self):  # noqa: N802
-            q = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
-            if urlparse(self.path).path != "/callback" or not ("code" in q or "error" in q):
-                self.send_response(404)
-                self.end_headers()
-                return
-            got.update(q)
-            self.send_response(200)
-            self.send_header("Content-Type", "text/plain; charset=utf-8")
-            self.end_headers()
-            self.wfile.write("Listo: ya puedes cerrar esta pestaña.".encode())
-
-        def log_message(self, *args):  # nunca se registra la URL: lleva el code
-            pass
-
-    server = HTTPServer(("127.0.0.1", port), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    return server, got
-
-
-def wait_for_callback(got: dict, state: str, timeout_s: float) -> str:
-    deadline = time.monotonic() + timeout_s
-    while time.monotonic() < deadline:
-        if got:
-            if got.get("error"):
-                raise LinkError(f"belo rechazó la autorización: {str(got['error'])[:40]}")
-            if not secrets.compare_digest(got.get("state", ""), state):
-                raise LinkError("el state de la vuelta no coincide")
-            return got["code"]
-        time.sleep(0.2)
-    raise LinkError("se acabó el tiempo esperando la autorización en el navegador")
-
-
 # ---------------------------------------------------------------------------------------------------- entrega
 def write_private(path: Path, text: str) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -159,17 +133,11 @@ def write_private(path: Path, text: str) -> None:
 
 
 def deliver_ssh(host: str, space_id: str, payload: str) -> int:
-    proc = subprocess.run(["ssh", "-o", "BatchMode=yes", host, REMOTE.format(space_id=space_id)],
-                          input=payload, text=True, capture_output=True, timeout=120)
-    if proc.stdout.strip():
-        say(f"servidor: {proc.stdout.strip()}")
-    if proc.returncode != 0 and proc.stderr.strip():
-        say(f"ssh: {proc.stderr.strip()[:300]}")
-    return proc.returncode
+    return _common.deliver_ssh(host, REMOTE.format(space_id=space_id), payload)
 
 
 # ---------------------------------------------------------------------------------------------------- main
-def run(argv: list[str], http_factory=None) -> int:
+def run(argv: list[str], http_factory=None, clock=None, sleep=None) -> int:
     ap = argparse.ArgumentParser(description="Vincula tu belo (solo lectura) a tu espacio de Elo en prod.")
     ap.add_argument("--space-id", required=True)
     ap.add_argument("--port", type=int, default=8765)
@@ -177,47 +145,66 @@ def run(argv: list[str], http_factory=None) -> int:
     ap.add_argument("--out", type=Path, help="en vez de ssh, escribe el JSON a este archivo (0600)")
     ap.add_argument("--url-file", type=Path, default=Path(tempfile.gettempdir()) / "belo-auth-url.txt")
     ap.add_argument("--timeout", type=float, default=600, help="segundos de espera de la autorización")
+    ap.add_argument("--paste", action="store_true",
+                    help="sin servidor local: espera la URL de la vuelta pegada en --paste-file (para aprobar desde el celular)")
+    ap.add_argument("--paste-file", type=Path, default=_common.default_paste_file(),
+                    help="archivo donde aparece la URL pegada (por defecto %%TEMP%%/belo-callback-url.txt; máx. 15 min)")
     args = ap.parse_args(argv)
     if not SPACE_ID_RE.match(args.space_id):
         say("error: --space-id inválido")
         return 2
-    http = http_factory() if http_factory else httpx.Client(timeout=20, headers={"User-Agent": "Elo/1.0"})
+    http = http_factory() if http_factory else httpx.Client(timeout=HTTP_TIMEOUT, headers={"User-Agent": "Elo/1.0"})
     server = None
     try:
-        server, got = make_server(args.port)
-        redirect_uri = f"http://localhost:{server.server_address[1]}/callback"
+        if args.paste:
+            _common.discard(args.paste_file)           # un archivo viejo no debe pasar por la vuelta de esta sesión
+            redirect_uri = f"http://localhost:{args.port}/callback"
+        else:
+            server, got = make_server(args.port)
+            redirect_uri = f"http://localhost:{server.server_address[1]}/callback"
         with http:
+            say("1/5 Descubriendo los servidores de belo...")
             ep = discover(http)
+            say("2/5 Registrando el cliente loopback...")
             client_id = register_client(http, ep, redirect_uri)
             verifier, challenge = pkce_pair()
             state = secrets.token_urlsafe(32)
             write_private(args.url_file, authorize_url(ep, client_id, redirect_uri, state, challenge))
             say(f"URL de autorización escrita en: {args.url_file}")
-            say(f"Ábrela en TU navegador y aprueba; escucho en {redirect_uri} (máx. {int(args.timeout)} s).")
-            code = wait_for_callback(got, state, args.timeout)
+            if args.paste:
+                say("Ábrela en tu navegador y aprueba. La página de vuelta dará error: es normal. "
+                    f"Copia la URL completa de la barra de direcciones y déjala en {args.paste_file} (máx. 15 min).")
+                code = _common.wait_for_pasted_url(args.paste_file, state, clock=clock or time.monotonic, sleep=sleep or time.sleep)
+            else:
+                say(f"Ábrela en TU navegador y aprueba; escucho en {redirect_uri} (máx. {int(args.timeout)} s).")
+                code = wait_for_callback(got, state, args.timeout)
+            say("3/5 Autorización recibida; canjeando el code por tokens...")
             tokens = exchange(http, ep, client_id, redirect_uri, code, verifier)
+            say(f"4/5 Canje correcto (scope: {tokens['scope']}).")
     except LinkError as exc:
         say(f"error: {exc}")
         return 1
     except (httpx.HTTPError, OSError, ValueError) as exc:
         say(f"error: {type(exc).__name__}")
         return 1
+    except Exception as exc:  # noqa: BLE001 - cualquier otro fallo sale con mensaje y código, nunca en silencio
+        say(f"error inesperado: {type(exc).__name__}")
+        return 1
     finally:
         if server:
-            server.shutdown()
-        try:
-            args.url_file.unlink()
-        except OSError:
-            pass
+            stop_server(server)
+        _common.discard(args.url_file)
+        if args.paste:
+            _common.discard(args.paste_file)           # lleva el code: se borra pase lo que pase
     payload = json.dumps({"client_id": client_id, "redirect_uri": redirect_uri, "tokens": tokens})
     if args.out:
         write_private(args.out, payload)
-        say(f"Tokens recibidos y escritos en {args.out} (0600). Entrégalos con `operator import` y bórralo.")
+        say(f"5/5 Tokens recibidos y escritos en {args.out} (0600). Entrégalos con `operator import` y bórralo.")
         return 0
     if not args.host:
         say(f"error: falta el host ssh: usa --host usuario@host o define {HOST_ENV}=usuario@host (o usa --out)")
         return 2
-    say("Tokens recibidos; enviándolos al servidor por ssh (stdin).")
+    say("5/5 Tokens recibidos; enviándolos al servidor por ssh (stdin).")
     return deliver_ssh(args.host, args.space_id, payload)
 
 

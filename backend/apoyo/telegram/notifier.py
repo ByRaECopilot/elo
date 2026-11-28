@@ -62,7 +62,8 @@ class TelegramNotifier:
             if owner is None or outcome is None:
                 return
             if outcome.status == "verified":
-                text = f"{outcome.beneficiary_name} confirmó la cuenta {outcome.label}. Ya puede recibir tu apoyo."
+                what = "tus pagos del proyecto" if outcome.team else "tu apoyo"
+                text = f"{outcome.beneficiary_name} confirmó la cuenta {outcome.label}. Ya puede recibir {what}."
             else:
                 text = (f"Retuve la cuenta {outcome.label} de {outcome.beneficiary_name}: 3 intentos fallidos de la "
                         f"palabra secreta en 24 h. No le enviaré nada ahí. Llama a {outcome.beneficiary_name} y "
@@ -81,7 +82,7 @@ class TelegramNotifier:
                 return
             await self._out.send(space_id, link, "verification_prompt", destination_id,
                                  texts.verification_request(prompt.owner_name, prompt.beneficiary_name, prompt.label,
-                                                            prompt.masked_address))
+                                                            prompt.masked_address, prompt.team))
 
         await self._safe("verification_requested", work)
 

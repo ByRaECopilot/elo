@@ -113,8 +113,9 @@ def held_for_relative(owner: str) -> str:
     return f"Esa cuenta quedó retenida por demasiados intentos. {owner} se va a comunicar contigo."
 
 
-def verification_request(owner: str, name: str, label: str, masked: str) -> str:
-    return (f"Hola, {name}. {owner} registró una cuenta para enviarte apoyo: {label} {masked}. "
+def verification_request(owner: str, name: str, label: str, masked: str, team: bool = False) -> str:
+    what = "pagarte lo del proyecto" if team else "enviarte apoyo"
+    return (f"Hola, {name}. {owner} registró una cuenta para {what}: {label} {masked}. "
             "Escribe la palabra secreta que acordaron por llamada.")
 
 

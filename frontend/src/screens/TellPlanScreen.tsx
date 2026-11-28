@@ -8,6 +8,7 @@ import { ConfirmDialog, Sheet } from "../components/Sheet";
 import { PageHeader, Screen } from "../components/Shell";
 import { useToast } from "../components/Toast";
 import { fmtMinor, majorToMinor } from "../lib/format";
+import { TEAM_PURPOSE, isTeamRole } from "../lib/team";
 import { useRouter } from "../router";
 import { useStore } from "../store/AppStore";
 import { THRESHOLD_UNSET, THRESHOLD_ZERO, supportTitle, thresholdState } from "./tell/draftText";
@@ -37,6 +38,7 @@ type Phase = "idle" | "preparing" | "ready" | "failed";
 type Target =
   | { type: "obl"; id: string | null }
   | { type: "sup"; id: string | null }
+  | { type: "team"; id: string | null }
   | { type: "cap" | "buffer" | "savings" | "threshold" };
 
 type Editor = {
@@ -290,6 +292,49 @@ export function TellPlanScreen() {
           ),
       });
     }
+    if (target.type === "team") {
+      const row = form.team.find((t) => t.id === target.id);
+      const fields: Field[] = [
+        {
+          name: "beneficiary_id",
+          label: "Colaborador registrado",
+          kind: "select",
+          options: beneficiaries.filter((b) => isTeamRole(b.relationship)).map((b) => ({ value: b.id, label: b.display_name })),
+          validate: required("Elige a un colaborador que ya hayas registrado."),
+        },
+        {
+          name: "project",
+          label: "Se le paga cuando cobras (nombre del proyecto o del pagador)",
+          kind: "text",
+          validate: required("Escribe el proyecto o el pagador, por ejemplo «Proyecto con agencia»."),
+        },
+        { name: "amount", label: "Monto", kind: "text", inputMode: "decimal", validate: positive("Escribe un monto mayor que cero.") },
+        { name: "currency", label: "Moneda que recibe", kind: "select", options: CURRENCIES, validate: required("Elige la moneda.") },
+      ];
+      return ed({
+        title: row ? "Editar pago al equipo" : "Nuevo pago al equipo",
+        fields,
+        initial: row
+          ? { beneficiary_id: row.beneficiary_id, project: row.project, amount: row.amount, currency: row.currency }
+          : { beneficiary_id: "", project: "", amount: "", currency: "USD" },
+        apply: (v: Record<string, string>) =>
+          patch(
+            (f) => {
+              const ben = beneficiaries.find((b) => b.id === v.beneficiary_id);
+              const next = {
+                id: row?.id ?? newId("team"),
+                beneficiary_id: v.beneficiary_id,
+                project: v.project,
+                amount: v.amount,
+                currency: v.currency as "PEN" | "ARS" | "USD",
+                destination_id: ben?.destinations[0]?.id ?? "",
+              };
+              return { ...f, team: row ? f.team.map((t) => (t.id === row.id ? next : t)) : [...f.team, next] };
+            },
+            row?.id,
+          ),
+      });
+    }
     if (target.type === "sup") {
       const row = form.support.find((s) => s.id === target.id);
       const fields: Field[] = [
@@ -297,7 +342,9 @@ export function TellPlanScreen() {
           name: "beneficiary_id",
           label: row?.hint_name && !row.beneficiary_id ? `Persona registrada (escribiste «${row.hint_name}»)` : "Persona registrada",
           kind: "select",
-          options: beneficiaries.map((b) => ({ value: b.id, label: `${b.display_name} (${b.relationship})` })),
+          options: beneficiaries
+            .filter((b) => !isTeamRole(b.relationship))
+            .map((b) => ({ value: b.id, label: `${b.display_name} (${b.relationship})` })),
           validate: required("Elige a alguien que ya hayas registrado."),
         },
         { name: "purpose", label: "Para qué", kind: "text", validate: required("Escribe para qué es el apoyo.") },
@@ -502,6 +549,33 @@ export function TellPlanScreen() {
                 </Button>
                 <Button compact icon={<Plus size={16} aria-hidden />} onClick={() => setRegister("biller")}>
                   Nuevo destino de pago
+                </Button>
+              </div>
+            </Group>
+
+            <Group title="Tu equipo">
+              {form.team.map((t) => {
+                const who = mandate?.beneficiaries.find((b) => b.id === t.beneficiary_id);
+                return (
+                  <RuleRow
+                    key={t.id}
+                    main={`${who?.display_name ?? "Colaborador"} · ${TEAM_PURPOSE}`}
+                    detail={`${money(t.amount, t.currency)} cuando cobras «${t.project || "—"}»`}
+                    suggested={suggested.has(t.id)}
+                    editLabel={`Editar pago a ${who?.display_name ?? "colaborador"}`}
+                    removeLabel={`Quitar pago a ${who?.display_name ?? "colaborador"}`}
+                    onEdit={() => edit({ type: "team", id: t.id })}
+                    onRemove={() => patch((f) => ({ ...f, team: f.team.filter((x) => x.id !== t.id) }))}
+                  />
+                );
+              })}
+              {!form.team.length && <p className="t-small text-muted">Aún no le pagas a ningún colaborador.</p>}
+              <div className="flex flex-wrap gap-2">
+                <Button compact icon={<Plus size={16} aria-hidden />} onClick={() => edit({ type: "team", id: null })}>
+                  Nuevo pago al equipo
+                </Button>
+                <Button compact icon={<Plus size={16} aria-hidden />} onClick={() => setRegister("collaborator")}>
+                  Nuevo colaborador
                 </Button>
               </div>
             </Group>

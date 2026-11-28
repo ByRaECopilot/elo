@@ -32,16 +32,23 @@ se le olvida, o el dinero se va antes de tiempo.
 1. **Plan firmado una vez.** Lucía cuenta su plan en lenguaje natural («Cuéntame tu plan», o escribiéndole
    al bot) y Elo arma un borrador: sus pagos, a quién apoya, su reserva, su ahorro, los topes y el día y la
    hora de cada corte. Ella lo revisa y lo firma en el panel. Elo nunca firma por ella.
-2. **Reparto en cortes.** En cada corte, Elo reparte lo cobrado en orden: **pagos → familia → reserva →
-   ahorro**. El ahorro se aparta para su meta; la reserva se queda en su cuenta para imprevistos. En la
+2. **Reparto en cortes.** En cada corte, Elo reparte lo cobrado en orden: **pagos → tu equipo → familia →
+   reserva → ahorro**. El ahorro se aparta para su meta; la reserva se queda en su cuenta para imprevistos. En la
    demo, «Simular corte en 10 s» lo muestra en vivo.
 3. **Aviso con Aprobar / No enviar.** Si un envío pasa el umbral que ella fijó, queda en espera: el bot le
    manda el aviso con dos botones, **Aprobar** y **No enviar**, y también puede decidir desde la web. Si
    nadie decide a tiempo, la aprobación vence y no se mueve nada.
-4. **Palabra secreta del destinatario.** Cada cuenta nueva de un familiar queda retenida hasta que el
+4. **Tu equipo.** Si Lucía contrata a otros freelancers para un proyecto grande (por ejemplo, un diseñador en
+   India), pagarles por banco cuesta comisiones altas y días de espera. En la cascada del corte hay un paso
+   «Tu equipo»: cuando cobra el proyecto, Elo propone pagarle a cada colaborador en dólares digitales por belo,
+   en minutos y sin comisión bancaria. Va antes que el apoyo familiar (pagar el trabajo ya hecho antes que lo
+   voluntario) y con las mismas guardas: destino registrado con palabra secreta, tope por movimiento y OK sobre
+   el umbral. En una cuenta propia con belo real, el pago al equipo es solo una propuesta: Elo no mueve dinero
+   en tu belo.
+5. **Palabra secreta del destinatario.** Cada cuenta nueva de un familiar queda retenida hasta que el
    destinatario confirma, por Telegram, la palabra que acordaron por llamada. Así nadie desvía el apoyo
    cambiando una cuenta. La palabra se guarda solo como hash (scrypt) y nunca llega al modelo de lenguaje.
-5. **«Tu mes, en simple».** Cuánto entró, a dónde fue y cuánto le queda libre. Sus compras con la tarjeta
+6. **«Tu mes, en simple».** Cuánto entró, a dónde fue y cuánto le queda libre. Sus compras con la tarjeta
    de belo aparecen solas, categorizadas por el agente; si una no se reconoce, Elo pregunta. En una cuenta
    propia con tu belo vinculado, lo que cobras y gastas de verdad alimenta este resumen.
 

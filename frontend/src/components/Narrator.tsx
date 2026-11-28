@@ -1,4 +1,4 @@
-import { Banknote, CreditCard, RotateCcw, Scissors } from "lucide-react";
+import { Banknote, CreditCard, RotateCcw, Scissors, Users } from "lucide-react";
 import { useStore } from "../store/AppStore";
 import { Button } from "./Button";
 import { useAuth } from "../auth/AuthContext";
@@ -103,6 +103,15 @@ export function DemoGuide() {
           onClick={() => void collect("freelance_project")}
         >
           Simular cobro freelance
+        </Button>
+        <Button
+          icon={<Users size={18} aria-hidden />}
+          loading={collecting === "agency_project"}
+          loadingText="Registrando…"
+          disabled={collecting !== null || busy}
+          onClick={() => void collect("agency_project")}
+        >
+          Simular cobro del proyecto
         </Button>
       </div>
       <Button

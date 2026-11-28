@@ -5,9 +5,11 @@ El LLM no ajusta montos: todo ajuste posible ya es una opción precalculada aqu�
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from decimal import Decimal
 
-from apoyo.domain import MandateRules, Money, ObligationRule, debit_for_pay, floor_bps, pay_for_debit
+from apoyo.domain import MandateRules, Money, ObligationRule, TeamRule, debit_for_pay, floor_bps, pay_for_debit
+from apoyo.domain.team import TEAM_PURPOSE
 from apoyo.domain.types import FxRate, PlanMenu, PlannedMove, PlannerState, PlanOption
 
 FxTable = dict[str, FxRate | None]
@@ -69,8 +71,17 @@ def _cut(rule, rate: FxRate | None, need: int, allowed: int) -> PlannedMove | No
     return _support_move(rule, rate, min(need, allowed), whole=False)
 
 
+def _team_move(rule: TeamRule, rate: FxRate | None) -> PlannedMove:
+    """El pago a un colaborador es completo (no se recorta): sin cotización el débito es 0 y la política lo frena."""
+    return PlannedMove(
+        move_key=f"team:{rule.beneficiary_id}:{rule.project.casefold()}", kind="support_transfer",
+        label=f"Equipo ({TEAM_PURPOSE})", pay=Money(rule.pay_amount_minor, rule.pay_currency),
+        debit=Money(_debit(rule.pay_amount_minor, rule.pay_currency, rate), "USD"), fx=rate,
+        beneficiary_id=rule.beneficiary_id, destination_id=rule.destination_id, purpose=TEAM_PURPOSE, team=True)
+
+
 def _walk(rules: MandateRules, income: Money, state: PlannerState, fx: FxTable, mode: str,
-          due: DueObligations):
+          due: DueObligations, due_team: Sequence[TeamRule]):
     """Recorre los cubos en el orden del mandato.
 
     Devuelve (movimientos, faltante_de_apoyo, reserva_apartada, motivo_del_recorte, apoyo_pedido). El motivo se
@@ -97,6 +108,11 @@ def _walk(rules: MandateRules, income: Money, state: PlannerState, fx: FxTable, 
                     obligation_month=month,
                 ))
                 remaining = max(0, remaining - deb)
+        elif bucket == "team":
+            for team_rule in due_team:
+                move = _team_move(team_rule, _rate_for(fx, team_rule.pay_currency))
+                moves.append(move)
+                remaining = max(0, remaining - move.debit.amount_minor)
         elif bucket == "support":
             needs = _support_needs(rules, state, fx)
             wanted = sum(n[2] for n in needs)
@@ -143,18 +159,19 @@ def _walk(rules: MandateRules, income: Money, state: PlannerState, fx: FxTable, 
 
 
 def build_menu(rules: MandateRules, income: Money, state: PlannerState, fx: FxTable,
-               due_obligations: DueObligations) -> PlanMenu:
-    """`income` es la base del corte; `due_obligations` los pagos propios que tocan en él (`cuts.obligations_due_at`).
+               due_obligations: DueObligations, due_team: Sequence[TeamRule] = ()) -> PlanMenu:
+    """`income` es la base del corte; `due_obligations` los pagos propios que tocan en él (`cuts.obligations_due_at`) y
+    `due_team` los pagos al equipo cuyo proyecto cobró (`cuts.team_due_at`).
     Con faltante de apoyo el menú trae tres recortes y la opción segura es `support_prorata`."""
     if income.currency != "USD":
         raise ValueError("el planificador calcula en USD")
-    moves, shortfall, buf, _, wanted = _walk(rules, income, state, fx, "as_mandated", due_obligations)
+    moves, shortfall, buf, _, wanted = _walk(rules, income, state, fx, "as_mandated", due_obligations, due_team)
     if shortfall == 0:
         return PlanMenu((PlanOption("as_mandated", False, tuple(moves), Money(0, "USD"), None, Money(wanted, "USD")),),
                         buf, income)
     options = []
     for mode in ("support_prorata", "support_by_priority", "support_hold"):
-        mv, sf, buf, trim, wanted = _walk(rules, income, state, fx, mode, due_obligations)
+        mv, sf, buf, trim, wanted = _walk(rules, income, state, fx, mode, due_obligations, due_team)
         options.append(PlanOption(mode, mode == "support_prorata", tuple(mv), Money(sf, "USD"), trim,
                                   Money(wanted, "USD")))
     return PlanMenu(tuple(options), buf, income)

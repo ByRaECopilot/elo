@@ -176,11 +176,12 @@ class Presenter:
                          "recorded_at": result["recorded_at"],
                          "rail": json.loads(result["rail_json"]) if result["rail_json"] else None}
         proposal_cut = self._proposal_cut(L.plan(r["plan_id"])["cut_run_id"])
+        team = L.is_team_intent(r)
         text, template_id = self._explain(r, status, dest, ben, approval, verdict, mandate, space, goal_progress,
-                                          proposal_cut)
+                                          proposal_cut, team)
         return {
             "id": r["id"], "cut_run_id": L.plan(r["plan_id"])["cut_run_id"], "plan_id": r["plan_id"],
-            "kind": r["kind"], "status": status, "obligation_month": r["obligation_month"],
+            "kind": r["kind"], "team": team, "status": status, "obligation_month": r["obligation_month"],
             "pay": Money(r["pay_amount_minor"], r["pay_currency"]).to_dict(),
             "debit": _usd(r["amount_minor"]), "fx": fx,
             "beneficiary": {"id": ben["id"], "display_name": ben["display_name"]} if ben else None,
@@ -194,18 +195,20 @@ class Presenter:
         }
 
     def _explain(self, r, status, dest, ben, approval, verdict, mandate: MandateRules, space,
-                 goal_progress: str | None, proposal_cut: bool = False) -> tuple[str, str]:
+                 goal_progress: str | None, proposal_cut: bool = False, team: bool = False) -> tuple[str, str]:
         kind = r["kind"]
         if status == "proposed":
             template = {"own_payment": "own_payment.proposed", "support_transfer": "support.proposed",
                         "savings_conversion": "savings.proposed"}[kind]
+            template = "team.proposed" if team else template
         elif status == "expired" and proposal_cut and approval is None:
             template = "any.proposal_expired"
         elif status == "executed":
             template = {"own_payment": "own_payment.executed", "support_transfer": "support.executed",
                         "savings_conversion": "savings.executed"}[kind]
+            template = "team.executed" if team else template
         elif status == "pending_approval":
-            template = "support.pending_approval"
+            template = "team.pending_approval" if team else "support.pending_approval"
         elif status == "blocked":
             template = "any.blocked"
         else:
@@ -319,7 +322,10 @@ class Presenter:
             return cut_text(outcome=row["outcome"], cut_local=cut_local)
         rules = MandateRules.from_json(L.mandate_by_id(row["mandate_version_id"])["rules_json"])
         intents = [L.intent(i) for i in intent_ids]
-        total = lambda kind: sum(i["amount_minor"] for i in intents if i["kind"] == kind)  # noqa: E731
+        team_ids = L.team_beneficiary_ids(space_id)
+        is_team = lambda i: L.is_team_intent(i, team_ids)  # noqa: E731
+        total = lambda kind: sum(i["amount_minor"] for i in intents if i["kind"] == kind and not is_team(i))  # noqa: E731
+        team_total = sum(i["amount_minor"] for i in intents if is_team(i))
         statuses = L.intent_statuses(self.c.clock(), space_id=space_id)
         pending = []
         for i in intents:
@@ -333,7 +339,8 @@ class Presenter:
             wanted = Money(option["support_wanted"]["amount_minor"], "USD").display
             sent = Money(total("support_transfer"), "USD").display
             month_base = L.planned_base_month(space_id, row["business_month"], through=row["scheduled_for"])
-            before = rules.priority_order[:rules.priority_order.index("support")]
+            before = [b for b in rules.priority_order[:rules.priority_order.index("support")]
+                      if b != "team" or team_total]       # «tu equipo» solo cuenta si este corte le pagó algo
             trim = trim_text(plan["trim_reason"], cap=Money(floor_bps(month_base, rules.support_cap_income_bps), "USD").display,
                              buckets_before=before)
         proposal = self._proposal_cut(row["id"])
@@ -342,7 +349,8 @@ class Presenter:
             own=Money(total("own_payment"), "USD").display, support=Money(total("support_transfer"), "USD").display,
             buffer=Money(plan["buffer_reserved_minor"], "USD").display,
             saved=Money(total("savings_conversion"), "USD").display,
-            pending_text=" y ".join(pending) if pending else None, support_sent=sent, support_wanted=wanted, trim=trim)
+            pending_text=" y ".join(pending) if pending else None, support_sent=sent, support_wanted=wanted, trim=trim,
+            team=Money(team_total, "USD").display if team_total else None)
 
     def cut_brief(self, row) -> dict:
         L = self.L
@@ -433,9 +441,11 @@ class Presenter:
         # el tope sale de lo cobrado y repartido en el mes; antes del primer corte del mes, del cobro esperado
         distributed = L.planned_base_month(space_id, month)
         cap_base = distributed if distributed > 0 else (got[1].expected_monthly_income_minor if got else 0)
+        team_ids = L.team_beneficiary_ids(space_id)
         return {
             "collected": L.income_month_total(space_id, month, tz), "support_cap": floor_bps(cap_base, cap_bps),
-            "support_committed": sum(r["amount_minor"] for r in counting if r["kind"] == "support_transfer"),
+            "support_committed": sum(r["amount_minor"] for r in counting
+                                     if r["kind"] == "support_transfer" and not L.is_team_intent(r, team_ids)),
             "rows": rows,
         }
 
@@ -512,11 +522,15 @@ class Presenter:
         done = ("executed", "proposed")             # lo propuesto cuenta como repartido, rotulado como propuesta
         rows = L.intents_with_status(space_id, now, month)
 
-        def debit(kind: str, *statuses: str) -> int:
-            return sum(r["amount_minor"] for r in rows if r["kind"] == kind and r["status"] in statuses)
+        team_ids = L.team_beneficiary_ids(space_id)
+
+        def debit(kind: str, *statuses: str, team: bool = False) -> int:
+            return sum(r["amount_minor"] for r in rows if r["kind"] == kind and r["status"] in statuses
+                       and L.is_team_intent(r, team_ids) == team)
 
         came_in = L.income_month_total(space_id, month, tz)
         own, support = debit("own_payment", *done), debit("support_transfer", *done)
+        team = debit("support_transfer", *done, team=True)
         saved, buffer = debit("savings_conversion", *done), L.buffer_reserved_month(space_id, month)
         proposed = sum(r["amount_minor"] for r in rows if r["status"] == "proposed")
         pending_ok = sum(r["amount_minor"] for r in rows if r["status"] in ("pending_approval", "queued", "unknown"))
@@ -524,13 +538,16 @@ class Presenter:
         spent_rows = L.expenses.month(space_id, month, tz)
         spent = total_usd(spent_rows)
         by_category = breakdown(spent_rows)
-        free = came_in - own - support - saved - buffer - spent - pending_ok - to_split
+        free = came_in - own - team - support - saved - buffer - spent - pending_ok - to_split
         free_label = "Libre" if free >= 0 else "Usaste de lo que ya tenías"
 
         tag = " (propuesta)" if proposal else ""
-        lines = [("came_in", "Entró", "+", came_in), ("own_payments", f"Tus pagos{tag}", "-", own),
-                 ("support", f"Apoyo{tag}", "-", support), ("saved", f"{'Ahorro' if proposal else 'Guardado'}{tag}", "-", saved),
-                 ("buffer", f"Reserva{tag}", "-", buffer)]
+        lines = [("came_in", "Entró", "+", came_in), ("own_payments", f"Tus pagos{tag}", "-", own)]
+        if team > 0:        # solo cuando ya se le pagó a alguien del equipo: sin proyecto cobrado, Tu mes queda igual
+            lines.append(("team", f"Tu equipo{tag}", "-", team))
+        lines += [("support", f"Apoyo{tag}", "-", support),
+                  ("saved", f"{'Ahorro' if proposal else 'Guardado'}{tag}", "-", saved),
+                  ("buffer", f"Reserva{tag}", "-", buffer)]
         if spent > 0:
             lines.append(("expenses", "Gastos", "-", spent))
         if pending_ok > 0:
@@ -538,16 +555,19 @@ class Presenter:
         if to_split > 0:
             lines.append(("to_split", "Falta repartir", "-", to_split))
 
-        items, by_purpose = [], []
+        items, by_purpose, team_payments = [], [], []
         for r in rows:
             if r["kind"] != "support_transfer" or r["status"] not in done:
                 continue
             ben = L.beneficiary(r["beneficiary_id"]) if r["beneficiary_id"] else None
             name = ben["display_name"] if ben else "tu beneficiario"
+            entry = {"purpose": r["purpose"] or "", "beneficiary": name,
+                     "pay": Money(r["pay_amount_minor"], r["pay_currency"]).to_dict(), "debit": _usd(r["amount_minor"])}
+            if L.is_team_intent(r, team_ids):
+                team_payments.append(entry)
+                continue
             items.append((r["purpose"] or "", name))
-            by_purpose.append({"purpose": r["purpose"] or "", "beneficiary": name,
-                               "pay": Money(r["pay_amount_minor"], r["pay_currency"]).to_dict(),
-                               "debit": _usd(r["amount_minor"])})
+            by_purpose.append(entry)
         text = month_simple(
             month=month, came_in=_usd(came_in)["display"], own=_usd(own)["display"], support=_usd(support)["display"],
             support_items=items, saved=_usd(saved)["display"], buffer=_usd(buffer)["display"],
@@ -555,13 +575,15 @@ class Presenter:
             expense_items=[(d["label"], d["amount"]["display"]) for d in by_category],
             pending_ok=_usd(pending_ok)["display"] if pending_ok > 0 else None,
             to_split=_usd(to_split)["display"] if to_split > 0 else None, free_label=free_label,
-            free=_usd(free)["display"], proposal=proposal)
+            free=_usd(free)["display"], proposal=proposal, team=_usd(team)["display"] if team > 0 else None)
         return {
-            "month": month, "came_in": _usd(came_in), "own_payments": _usd(own), "support": _usd(support),
+            "month": month, "came_in": _usd(came_in), "own_payments": _usd(own), "team": _usd(team),
+            "support": _usd(support),
             "saved": _usd(saved), "buffer": _usd(buffer), "expenses": _usd(spent), "expenses_by_category": by_category,
             "pending_ok": _usd(pending_ok), "to_split": _usd(to_split),
             "free": _usd(free), "free_label": free_label, "proposed": _usd(proposed),
             "data_source": "belo_real" if proposal else "simulated", "proposal_mode": proposal,
             "lines": [{"key": k, "label": label, "sign": sign, "amount": _usd(v)} for k, label, sign, v in lines],
-            "yield": await self.yield_json(space_id, month), "support_by_purpose": by_purpose, "text": text,
+            "yield": await self.yield_json(space_id, month), "support_by_purpose": by_purpose,
+            "team_payments": team_payments, "text": text,
         }

@@ -7,10 +7,21 @@ hacia adelante el hueco y una ambigua toma la primera ocurrencia (`fold=0`); Lim
 from __future__ import annotations
 
 import calendar
+import unicodedata
+from collections.abc import Iterable
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from apoyo.domain import CutRule, CutSchedule, MandateRules, MonthEndCut, MonthlyDayCut, ObligationRule, WeeklyCut
+from apoyo.domain import (
+    CutRule,
+    CutSchedule,
+    MandateRules,
+    MonthEndCut,
+    MonthlyDayCut,
+    ObligationRule,
+    TeamRule,
+    WeeklyCut,
+)
 
 _SCAN_DAYS = 40      # una regla mensual recurre en ≤ 31 días: 40 cubre cualquier mes y cualquier huso
 
@@ -92,3 +103,19 @@ def obligations_due_at(rules: MandateRules, tz: str, cut_at: datetime, first_sig
             if last_cut_before_deadline or overdue:
                 due.append((rule, month))
     return due
+
+
+def _plain(text: str | None) -> str:
+    decomposed = unicodedata.normalize("NFKD", (text or "").casefold())
+    return " ".join("".join(ch for ch in decomposed if not unicodedata.combining(ch)).split())
+
+
+def team_due_at(rules: MandateRules, incomes: Iterable[tuple[str | None, str | None]]) -> list[TeamRule]:
+    """Pagos al equipo que tocan en este corte: los de cada regla cuyo proyecto aparece en algún cobro del período.
+
+    `incomes` son `(contraparte, descripción)` de los cobros que reparte el corte. El texto del proyecto se busca sin
+    mayúsculas ni tildes en cualquiera de los dos. Cada regla sale una vez por corte, y como un cobro se reparte en un
+    solo corte, un proyecto no se paga dos veces por el mismo cobro.
+    """
+    texts = [f"{_plain(counterparty)} | {_plain(description)}" for counterparty, description in incomes]
+    return [rule for rule in rules.team if _plain(rule.project) and any(_plain(rule.project) in t for t in texts)]

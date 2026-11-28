@@ -184,9 +184,10 @@ async def test_la_semilla_trae_cortes_plazo_y_cuentas_confirmadas(settings, cloc
     assert rules.approval_window_minutes == 15
     states = {d["label"]: c.ledger.verification_state(d["id"]) for d in c.ledger.destinations(sid)}
     assert states == {"Alquiler · Lima": "not_required", "Celular e internet": "not_required",
-                      "Graciela · Rosario": "verified", "Tomás · Rosario": "verified", "Viaje a Rosario": "not_required"}
+                      "Graciela · Rosario": "verified", "Tomás · Rosario": "verified", "Arjun · belo": "verified",
+                      "Viaje a Rosario": "not_required"}
     events = c.ledger.conn.execute("SELECT status, reason, secret_id FROM destination_status_events").fetchall()
-    assert [(e["status"], e["reason"], e["secret_id"]) for e in events] == [("verified", "seed", None)] * 2
+    assert [(e["status"], e["reason"], e["secret_id"]) for e in events] == [("verified", "seed", None)] * 3
 
 
 async def test_una_cuenta_de_familiar_sin_eventos_es_pendiente_fail_closed(settings, clock, prices):

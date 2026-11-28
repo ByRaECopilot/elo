@@ -132,17 +132,21 @@ const dRent = D("d-rent", "biller", "Alquiler · Lima", "Alquiler ****", "user_r
 const dPhone = D("d-phone", "biller", "Celular e internet", "Celular ****", "user_registered");
 const dGra = D("d-gra", "bank_account", "Graciela · Rosario", "CBU ****1234", "user_registered", "b-gra", VERIFIED);
 const dTom = D("d-tom", "bank_account", "Tomás · Rosario", "CBU ****5678", "user_registered", "b-tom", VERIFIED);
+const dArjun = D("d-arj", "belo_tag", "Arjun · belo", "usuario ****igns", "user_registered", "b-arj", VERIFIED);
 const dGoal = D("d-goal", "own_goal", "Viaje a Rosario", "Meta propia", "system");
 
 const BENEFICIARIES: Beneficiary[] = [
   { id: "b-gra", display_name: "Graciela", relationship: "mamá", telegram_linked: false, destinations: [dGra] },
   { id: "b-tom", display_name: "Tomás", relationship: "hermano", telegram_linked: false, destinations: [dTom] },
+  { id: "b-arj", display_name: "Arjun", relationship: "colaborador", telegram_linked: false, destinations: [dArjun] },
 ];
+
+const TEAM_PROJECT = "Proyecto con agencia";
 
 const RULES: MandateRules = {
   base_currency: "USD",
   expected_monthly_income_minor: 200000,
-  priority_order: ["obligations", "support", "buffer", "savings"],
+  priority_order: ["obligations", "team", "support", "buffer", "savings"],
   obligations: [
     { key: "rent", label: "Alquiler", destination_id: "d-rent", pay_amount_minor: 180000, pay_currency: "PEN", due_day: 5 },
     {
@@ -164,6 +168,7 @@ const RULES: MandateRules = {
       pay_currency: "ARS",
     },
   ],
+  team: [{ beneficiary_id: "b-arj", destination_id: "d-arj", project: TEAM_PROJECT, pay_amount_minor: 25000, pay_currency: "USD" }],
   support_cap_income_bps: 1500,
   buffer_target_minor: 30000,
   savings: { goal_name: "Viaje a Rosario", goal_target_minor: 120000, surplus_bps: 3000, target_asset: "USDT" },
@@ -185,6 +190,7 @@ const YIELD_LABEL = "Rendimiento generado este mes · variable, puede bajar · s
 const PAYERS: Record<DemoPayer, { label: string; amount: number }> = {
   us_client: { label: "Cliente de EE. UU.", amount: 120000 },
   freelance_project: { label: "Proyecto freelance", amount: 80000 },
+  agency_project: { label: "Proyecto con agencia de EE. UU.", amount: 80000 },
 };
 
 const fxPen: FxUsed = { rate: "3.75", pair_code: "USD/PEN", source: "simulated_fixed", fetched_at: null };
@@ -204,6 +210,7 @@ type Item = {
   purpose: string | null;
   needsApproval: boolean;
   blocked: boolean;
+  team?: boolean;
 };
 type Plan = { items: Item[]; buffer: number; trimmed: boolean };
 
@@ -216,7 +223,10 @@ const SUPPORT = [
   { id: "int-tom", who: "Tomás", ben: "b-tom", purpose: "cuota de la facultad", pay: 20000000, debit: 11429, dest: dTom },
 ];
 
-function planFor(baseMinor: number, monthBase: number): Plan {
+const TEAM_PAY = { id: "int-arj", who: "Arjun", ben: "b-arj", purpose: "proyecto", pay: 25000, debit: 25000, dest: dArjun };
+
+/** `teamDue`: el cobro del proyecto entró en este corte, así que se le paga a Arjun antes del apoyo. */
+function planFor(baseMinor: number, monthBase: number, teamDue = false): Plan {
   const items: Item[] = [];
   let remaining = baseMinor;
   for (const o of OWN) {
@@ -234,6 +244,24 @@ function planFor(baseMinor: number, monthBase: number): Plan {
       purpose: o.label,
       needsApproval: false,
       blocked,
+    });
+  }
+  if (teamDue) {
+    const t = TEAM_PAY;
+    remaining -= t.debit;
+    items.push({
+      id: t.id,
+      kind: "support_transfer",
+      label: `Equipo (${t.purpose})`,
+      pay: usd(t.pay),
+      debit: usd(t.debit),
+      fx: null,
+      beneficiary: { id: t.ben, display_name: t.who },
+      destination: t.dest,
+      purpose: t.purpose,
+      needsApproval: t.debit > RULES.approval_threshold_minor,
+      blocked: false,
+      team: true,
     });
   }
   const cap = Math.floor((monthBase * RULES.support_cap_income_bps) / 10000);
@@ -502,17 +530,18 @@ class Engine {
     else {
       const monthBase =
         this.cuts.filter((c) => c.outcome === "planned").reduce((s, c) => s + c.base.amount_minor, 0) + base;
-      const plan = planFor(base, Math.max(monthBase, this.rules.expected_monthly_income_minor));
+      const plan = planFor(base, Math.max(monthBase, this.rules.expected_monthly_income_minor), this.teamDue(pendingCols));
       const cutId = `cut-${++this.seq}`;
       const intents = plan.items.map((it) => this.buildIntent(it, cutId, at));
       this.recs.push(...intents.map((i) => ({ intent: i, expiresMs: i.status === "pending_approval" ? at + TTL_S * 1000 : undefined })));
       const sumDebit = (k: Intent["kind"]) =>
-        intents.filter((i) => i.kind === k && i.status !== "blocked").reduce((s, i) => s + i.debit.amount_minor, 0);
+        intents.filter((i) => i.kind === k && !i.team && i.status !== "blocked").reduce((s, i) => s + i.debit.amount_minor, 0);
+      const teamSum = intents.filter((i) => i.team && i.status !== "blocked").reduce((s, i) => s + i.debit.amount_minor, 0);
       const pend = intents.filter((i) => i.status === "pending_approval");
       const pendText = pend.map((i) => `${i.pay.display} a ${i.beneficiary?.display_name}`).join(" y ");
       let text =
         `Corte del ${when}: repartí ${usd(base).display} que cobraste en el período. Pagos propios ${usd(sumDebit("own_payment")).display}, ` +
-        `apoyo ${usd(sumDebit("support_transfer")).display}, reserva ${usd(plan.buffer).display}, ahorro ${usd(sumDebit("savings_conversion")).display}.`;
+        `${teamSum > 0 ? `tu equipo ${usd(teamSum).display}, ` : ""}apoyo ${usd(sumDebit("support_transfer")).display}, reserva ${usd(plan.buffer).display}, ahorro ${usd(sumDebit("savings_conversion")).display}.`;
       if (pend.length) text += ` Necesita tu OK: ${pendText}.`;
       if (plan.trimmed) text += " No alcanzó para todo el apoyo: envié menos, en la misma proporción para cada uno, para no pasar tu tope de apoyo del mes.";
       cut = {
@@ -537,6 +566,8 @@ class Engine {
     return cut;
   }
 
+  private teamDue = (cols: Col[]) => cols.some((c) => (c.payer_label ?? "").toLowerCase().includes(TEAM_PROJECT.toLowerCase()));
+
   private buildIntent(it: Item, cutId: string, at: number): Intent {
     const state: Intent["status"] = it.blocked ? "blocked" : it.needsApproval ? "pending_approval" : "executed";
     const text = this.phrase(it, state);
@@ -546,6 +577,7 @@ class Engine {
       cut_run_id: cutId,
       plan_id: `plan-${this.seq}`,
       kind: it.kind,
+      team: it.team ?? false,
       status: state,
       obligation_month: it.kind === "own_payment" ? limaMonth(at) : null,
       pay: it.pay,
@@ -580,7 +612,8 @@ class Engine {
 
   private templateOf(it: Item, state: Intent["status"]) {
     if (state === "blocked") return "any.blocked";
-    if (state === "pending_approval") return "support.pending_approval";
+    if (state === "pending_approval") return it.team ? "team.pending_approval" : "support.pending_approval";
+    if (it.team) return "team.executed";
     return it.kind === "own_payment" ? "own_payment.executed" : it.kind === "support_transfer" ? "support.executed" : "savings.executed";
   }
 
@@ -591,13 +624,17 @@ class Engine {
       return `Pagué tu ${it.label.toLowerCase()}: ${it.pay.display} (${it.debit.display}) con tu tarjeta virtual. Es tu pago propio y va antes que cualquier apoyo.`;
     if (it.kind === "savings_conversion")
       return `Aparté ${it.debit.display} en tu meta ${RULES.savings.goal_name}: el 30 % de lo que sobró. Quedan en dólares digitales con rendimiento variable: puede bajar y no está garantizado.`;
+    if (it.team && state === "pending_approval")
+      return `Preparé ${it.pay.display} para ${who} (${it.purpose}). Supera tu umbral de USD 100,00: necesita tu OK. Queda reservado.`;
+    if (it.team)
+      return `Pagué ${it.pay.display} a ${who} por el proyecto. Por banco te habría costado comisión y días; por belo, minutos.`;
     if (state === "pending_approval")
       return `Preparé ${it.pay.display} (${it.debit.display}) para ${who} (${it.purpose}). Supera tu umbral de USD 100,00: queda reservado y necesito tu OK.`;
     return `Envié ${it.pay.display} (${it.debit.display}) a ${who} para ${it.purpose}. Está bajo tu umbral de USD 100,00: lo hice sola.`;
   }
 
   private executed(i: Intent): Intent {
-    const token = i.kind === "own_payment" ? "PERt" : i.kind === "support_transfer" ? "ARGt" : "USDT";
+    const token = i.kind === "own_payment" ? "PERt" : i.kind === "support_transfer" && !i.team ? "ARGt" : "USDT";
     return {
       ...i,
       status: "executed",
@@ -722,7 +759,7 @@ class Engine {
       month: {
         month: limaMonth(Date.now()),
         collected: usd(collectedAll),
-        support_committed: usd(this.sumDebit(vs, (i) => i.kind === "support_transfer" && ["executed", "pending_approval"].includes(i.status))),
+        support_committed: usd(this.sumDebit(vs, (i) => i.kind === "support_transfer" && !i.team && ["executed", "pending_approval"].includes(i.status))),
         support_cap: usd(Math.floor((capBase * this.rules.support_cap_income_bps) / 10000)),
         saved: usd(this.sumDebit(vs, (i) => i.kind === "savings_conversion" && i.status === "executed")),
       },
@@ -765,7 +802,7 @@ class Engine {
     let preview: PeriodView["preview"] = null;
     if (base > 0) {
       const plannedBase = this.cuts.filter((c) => c.outcome === "planned").reduce((s, c) => s + c.base.amount_minor, 0);
-      const plan = planFor(base, Math.max(plannedBase + base, this.rules.expected_monthly_income_minor));
+      const plan = planFor(base, Math.max(plannedBase + base, this.rules.expected_monthly_income_minor), this.teamDue(this.pending()));
       const moves: PlannedMove[] = plan.items.map((it) => ({
         move_key: it.id,
         kind: it.kind,
@@ -776,6 +813,7 @@ class Engine {
         beneficiary_id: it.beneficiary?.id ?? null,
         destination_id: it.destination.id,
         purpose: it.purpose,
+        team: it.team ?? false,
       }));
       preview = {
         option_key: plan.trimmed ? "support_prorata" : "as_mandated",
@@ -807,18 +845,20 @@ class Engine {
     const month = limaMonth(Date.now());
     const came = this.cols.reduce((s, c) => s + c.amount.amount_minor, 0);
     const own = this.sumDebit(vs, (i) => i.kind === "own_payment" && i.status === "executed");
-    const support = this.sumDebit(vs, (i) => i.kind === "support_transfer" && i.status === "executed");
+    const support = this.sumDebit(vs, (i) => i.kind === "support_transfer" && !i.team && i.status === "executed");
+    const team = this.sumDebit(vs, (i) => !!i.team && i.status === "executed");
     const saved = this.sumDebit(vs, (i) => i.kind === "savings_conversion" && i.status === "executed");
     const buffer = this.cuts.filter((c) => c.outcome === "planned").reduce((s, c) => s + c.bufferMinor, 0);
     const pendingOk = this.sumDebit(vs, (i) => ["pending_approval", "queued", "unknown"].includes(i.status));
     const toSplit = this.pendingSum();
     const spent = this.spent();
     const spentCats = byCategory(this.expenses);
-    const free = came - own - support - saved - buffer - spent - pendingOk - toSplit;
+    const free = came - own - team - support - saved - buffer - spent - pendingOk - toSplit;
     const freeLabel = free < 0 ? "Usaste de lo que ya tenías" : "Libre";
     const lines: MonthLine[] = [
       { key: "came_in", label: "Entró", sign: "+", amount: usd(came) },
       { key: "own_payments", label: "Tus pagos", sign: "-", amount: usd(own) },
+      ...(team > 0 ? [{ key: "team" as const, label: "Tu equipo", sign: "-" as const, amount: usd(team) }] : []),
       { key: "support", label: "Apoyo", sign: "-", amount: usd(support) },
       { key: "saved", label: "Guardado", sign: "-", amount: usd(saved) },
       { key: "buffer", label: "Reserva", sign: "-", amount: usd(buffer) },
@@ -826,10 +866,11 @@ class Engine {
     if (spent > 0) lines.push({ key: "expenses", label: "Gastos", sign: "-", amount: usd(spent) });
     if (pendingOk > 0) lines.push({ key: "pending_ok", label: "Esperan tu OK", sign: "-", amount: usd(pendingOk) });
     if (toSplit > 0) lines.push({ key: "to_split", label: "Falta repartir", sign: "-", amount: usd(toSplit) });
-    const doneSupport = vs.filter((i) => i.kind === "support_transfer" && i.status === "executed");
+    const doneSupport = vs.filter((i) => i.kind === "support_transfer" && !i.team && i.status === "executed");
+    const doneTeam = vs.filter((i) => i.team && i.status === "executed");
     const purposes = doneSupport.map((i) => (i.beneficiary?.display_name === "Graciela" ? "la luz y el gas de Graciela" : "la cuota de la facultad de Tomás"));
     const text =
-      `En ${monthName(month)} entraron ${usd(came).display}. Pagaste ${usd(own).display} de lo tuyo, apoyaste con ${usd(support).display}` +
+      `En ${monthName(month)} entraron ${usd(came).display}. Pagaste ${usd(own).display} de lo tuyo, ${team > 0 ? `pagaste ${usd(team).display} a tu equipo, ` : ""}apoyaste con ${usd(support).display}` +
       `${purposes.length ? ` (${purposes.join(" y ")})` : ""}, guardaste ${usd(saved).display} y dejaste ${usd(buffer).display} de reserva.` +
       `${spent > 0 ? ` Pagaste ${usd(spent).display} con belo (${joinEs(spentCats.map((c) => `${c.label} ${c.amount.display}`))}).` : ""}` +
       `${pendingOk > 0 ? ` Esperan tu OK: ${usd(pendingOk).display}.` : ""}${toSplit > 0 ? ` Falta repartir: ${usd(toSplit).display}.` : ""} ${freeLabel}: ${usd(free).display}.`;
@@ -837,6 +878,7 @@ class Engine {
       month,
       came_in: usd(came),
       own_payments: usd(own),
+      team: usd(team),
       support: usd(support),
       saved: usd(saved),
       buffer: usd(buffer),
@@ -852,6 +894,7 @@ class Engine {
       lines,
       yield: this.yieldView(vs),
       support_by_purpose: doneSupport.map((i) => ({ purpose: i.purpose ?? "", beneficiary: i.beneficiary?.display_name ?? "", pay: i.pay, debit: i.debit })),
+      team_payments: doneTeam.map((i) => ({ purpose: i.purpose ?? "", beneficiary: i.beneficiary?.display_name ?? "", pay: i.pay, debit: i.debit })),
       text,
     };
   }

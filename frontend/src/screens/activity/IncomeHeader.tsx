@@ -29,6 +29,7 @@ function useCountUp(targetMinor: number, enabled: boolean) {
 
 const SEG = {
   pagos: { label: "Pagos", color: "var(--primary)" },
+  equipo: { label: "Equipo", color: "color-mix(in srgb, var(--auto-fg) 60%, var(--primary))" },
   apoyo: { label: "Apoyo", color: "var(--auto-fg)" },
   reserva: { label: "Reserva", color: "var(--text-faint)" },
   ahorro: { label: "Ahorro", color: "color-mix(in srgb, var(--primary) 40%, var(--surface))" },
@@ -41,7 +42,8 @@ function SplitBar({ cut, shown, bufferShown }: { cut: CutRun; shown: Intent[]; b
   const done = (i: Intent) => i.status === "executed";
   const parts = {
     pagos: sum((i) => i.kind === "own_payment" && done(i)),
-    apoyo: sum((i) => i.kind === "support_transfer" && done(i)),
+    equipo: sum((i) => !!i.team && done(i)),
+    apoyo: sum((i) => i.kind === "support_transfer" && !i.team && done(i)),
     reservado: sum((i) => i.status === "pending_approval"),
     reserva: bufferShown ? cut.buffer_reserved.amount_minor : 0,
     ahorro: sum((i) => i.kind === "savings_conversion" && done(i)),
@@ -56,6 +58,7 @@ function SplitBar({ cut, shown, bufferShown }: { cut: CutRun; shown: Intent[]; b
         className="mt-4 flex h-3 overflow-hidden rounded-full border border-border bg-surface-2"
       >
         <div className={cell} style={{ width: pct(parts.pagos), background: SEG.pagos.color }} />
+        <div className={cell} style={{ width: pct(parts.equipo), background: SEG.equipo.color }} />
         <div className={cell} style={{ width: pct(parts.apoyo), background: SEG.apoyo.color }} />
         <div className={`${cell} hatch`} style={{ width: pct(parts.reservado) }} />
         <div className={cell} style={{ width: pct(parts.reserva), background: SEG.reserva.color }} />

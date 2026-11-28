@@ -72,6 +72,7 @@ class PlannedMove:
     purpose: str | None = None
     obligation_key: str | None = None
     obligation_month: str | None = None      # 'YYYY-MM' del pago propio que cubre
+    team: bool = False                       # pago a un colaborador (propósito «proyecto»): kind sigue siendo apoyo
 
 
 @dataclass(frozen=True)
@@ -127,6 +128,7 @@ class IntentView:
     fx_rate: str | None
     fx_source: str | None
     obligation_month: str | None = None
+    is_team: bool = False      # el destinatario es un colaborador (rol «equipo»)
 
     @property
     def is_support(self) -> bool:

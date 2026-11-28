@@ -13,8 +13,8 @@ import { useStore } from "../store/AppStore";
 
 type OrderChoice = "end" | "first";
 const ORDERS: Record<OrderChoice, Bucket[]> = {
-  end: ["obligations", "support", "buffer", "savings"],
-  first: ["savings", "obligations", "support", "buffer"],
+  end: ["obligations", "team", "support", "buffer", "savings"],
+  first: ["savings", "obligations", "team", "support", "buffer"],
 };
 const sameOrder = (a: Bucket[], b: Bucket[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 const choiceOf = (o: Bucket[]): OrderChoice | null =>
@@ -29,6 +29,7 @@ const VERIFICATION_NOTE: Partial<Record<VerificationStatus, string>> = {
 const BUCKET_LABEL = (b: Bucket, rules: MandateRules) =>
   ({
     obligations: "Tus pagos",
+    team: "Tu equipo",
     support: "Apoyo a tu familia",
     buffer: "Reserva",
     savings: `Ahorro · ${rules.savings.goal_name}`,
@@ -54,6 +55,8 @@ export function PlanScreen() {
   const [saveError, setSaveError] = useState<string | null>(null);
 
   const order = draft ?? saved;
+  // «Tu equipo» solo se muestra si el plan tiene colaboradores; en el orden guardado conserva su lugar.
+  const visible = order.filter((b) => b !== "team" || (rules?.team?.length ?? 0) > 0);
   const changed = draft !== null && !sameOrder(draft, saved);
 
   useEffect(() => {
@@ -190,7 +193,7 @@ export function PlanScreen() {
       )}
 
       <ol className="overflow-hidden rounded-lg border border-border bg-surface">
-        {order.map((b, n) => {
+        {visible.map((b, n) => {
           const isOpen = open === b;
           return (
             <li key={b} className="border-b border-border last:border-b-0">
@@ -210,6 +213,7 @@ export function PlanScreen() {
                   <span className="t-h3 block">{BUCKET_LABEL(b, rules)}</span>
                   <span className="t-small block text-muted">
                     {b === "obligations" && `${localTotals(rules)} al mes`}
+                    {b === "team" && "Se paga cuando cobras el proyecto, antes del apoyo"}
                     {b === "support" && `Tope: ${fmtBps(rules.support_cap_income_bps)} de tu ingreso (${supportCap})`}
                     {b === "buffer" && "Se queda en tu cuenta"}
                     {b === "savings" && `${fmtBps(rules.savings.surplus_bps)} de lo que sobre`}
@@ -238,6 +242,25 @@ export function PlanScreen() {
                       ))}
                       <p className="text-muted">
                         Los pago yo primero, con tu tarjeta virtual Visa. Nunca los recorto para cubrir el apoyo.
+                      </p>
+                    </>
+                  )}
+                  {b === "team" && (
+                    <>
+                      {(rules.team ?? []).map((t) => {
+                        const who = beneficiary(t.beneficiary_id);
+                        const status = who?.destinations.find((d) => d.id === t.destination_id)?.verification.status;
+                        return (
+                          <p key={t.beneficiary_id + t.project}>
+                            {who?.display_name ?? "Colaborador"} · {t.project} — {fmtMinor(t.pay_amount_minor, t.pay_currency)}
+                            {status && VERIFICATION_NOTE[status] && (
+                              <span className="block t-caption text-muted">{VERIFICATION_NOTE[status]}</span>
+                            )}
+                          </p>
+                        );
+                      })}
+                      <p className="text-muted">
+                        Va en dólares digitales a su belo, en minutos y sin comisión bancaria. Sobre tu umbral, te pido el OK.
                       </p>
                     </>
                   )}
@@ -292,7 +315,7 @@ export function PlanScreen() {
         })}
       </ol>
       <p className="mt-2 t-caption text-muted">
-        Primero se aparta: {BUCKET_LABEL(order[0], rules)}.
+        Primero se aparta: {BUCKET_LABEL(visible[0], rules)}.
       </p>
 
       <div className="mt-5 flex items-center justify-between gap-3 rounded-lg border border-border bg-surface p-4">

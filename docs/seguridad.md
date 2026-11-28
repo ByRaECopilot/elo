@@ -140,6 +140,8 @@ No se exige `email_verified`: el espacio se ata al `uid`, no al correo. La confi
 
 Protege a tu familia de que alguien cambie una cuenta de destino sin que ellos lo sepan.
 
+Vale igual para un colaborador de «Tu equipo»: su destino es un belo (usuario de belo o dirección USDT), lleva la misma palabra secreta, el pago respeta el tope por movimiento y pide tu OK sobre el umbral. En una cuenta con belo real, el pago al equipo es solo una propuesta: Elo no mueve dinero en tu belo.
+
 1. **La acuerdas por llamada, nunca por mensaje.** La defines en el panel y debes declarar
    `secret_shared_by_call: true`. El bot jamás te la pide.
 2. **El familiar la confirma por Telegram.** Hasta entonces la cuenta está pendiente y no recibe nada.

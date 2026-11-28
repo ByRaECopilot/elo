@@ -13,6 +13,10 @@ http://localhost:<puerto>/callback), como `belo-link-local.py`, pero pidiendo SO
     uv run --with httpx --with mcp python app/deploy/belo-write-local.py --list-tools
     uv run --with httpx --with mcp python app/deploy/belo-write-local.py --list-tools --space-id <id> --host usuario@host
 
+Con `--paste` (aprobar desde el celular) no se levanta servidor: la página de vuelta (localhost) falla en el celular,
+pero su barra de direcciones trae la URL con `code` y `state`; esa URL se deja en `--paste-file`
+(por defecto `%TEMP%\\belo-callback-url.txt`) y el script la lee (polling cada 1 s, tope de 15 min), la valida y la borra.
+
 El script se niega a entregar un token cuyo scope traiga permisos de más (transferencias, swaps, offline_access); el
 servidor lo vuelve a comprobar. NUNCA imprime tokens: solo rutas, avance, esquemas y la respuesta del servidor.
 """
@@ -29,6 +33,7 @@ import re
 import secrets
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 WRITE_SCOPE = "vaults:read vaults:write"
@@ -99,11 +104,9 @@ async def fetch_tools(access_token: str) -> list[dict]:
     return sorted(out, key=lambda x: x["name"])
 
 
-def say(msg: str) -> None:
-    print(msg, flush=True)
-
-
-def run(argv: list[str], http_factory=None, tools_fetcher=None) -> int:
+def run(argv: list[str], http_factory=None, tools_fetcher=None, clock=None, sleep=None) -> int:
+    link = _read_script()
+    say = link.say
     ap = argparse.ArgumentParser(description="Consentimiento de escritura de belo (alcancías) para Elo.")
     ap.add_argument("--list-tools", action="store_true", help="imprime nombre, hash y esquema de cada herramienta")
     ap.add_argument("--space-id", help="entrega el token a este espacio owner del servidor")
@@ -112,6 +115,10 @@ def run(argv: list[str], http_factory=None, tools_fetcher=None) -> int:
     ap.add_argument("--out", type=Path, help="en vez de ssh, escribe el JSON a este archivo (0600)")
     ap.add_argument("--url-file", type=Path, default=Path(tempfile.gettempdir()) / "belo-write-auth-url.txt")
     ap.add_argument("--timeout", type=float, default=600)
+    ap.add_argument("--paste", action="store_true",
+                    help="sin servidor local: espera la URL de la vuelta pegada en --paste-file (para aprobar desde el celular)")
+    ap.add_argument("--paste-file", type=Path, default=link._common.default_paste_file(),
+                    help="archivo donde aparece la URL pegada (por defecto %%TEMP%%/belo-callback-url.txt; máx. 15 min)")
     args = ap.parse_args(argv)
     if not args.list_tools and not args.space_id:
         say("error: pide --list-tools, --space-id o ambos")
@@ -119,42 +126,57 @@ def run(argv: list[str], http_factory=None, tools_fetcher=None) -> int:
     if args.space_id and not SPACE_ID_RE.match(args.space_id):
         say("error: --space-id inválido")
         return 2
-    link = _read_script()
     import httpx
 
-    http = http_factory() if http_factory else httpx.Client(timeout=20, headers={"User-Agent": "Elo/1.0"})
+    http = http_factory() if http_factory else httpx.Client(timeout=link.HTTP_TIMEOUT, headers={"User-Agent": "Elo/1.0"})
     server = None
     try:
-        server, got = link.make_server(args.port)
-        redirect_uri = f"http://localhost:{server.server_address[1]}/callback"
+        if args.paste:
+            link._common.discard(args.paste_file)      # un archivo viejo no debe pasar por la vuelta de esta sesión
+            redirect_uri = f"http://localhost:{args.port}/callback"
+        else:
+            server, got = link.make_server(args.port)
+            redirect_uri = f"http://localhost:{server.server_address[1]}/callback"
         with http:
+            say("1/5 Descubriendo los servidores de belo...")
             ep = link.discover(http)
+            say("2/5 Registrando el cliente loopback...")
             client_id = link.register_client(http, ep, redirect_uri)
             verifier, challenge = link.pkce_pair()
             state = secrets.token_urlsafe(32)
             link.write_private(args.url_file, link.authorize_url(ep, client_id, redirect_uri, state, challenge))
             say(f"URL de autorización escrita en: {args.url_file}")
-            say(f"Ábrela en TU navegador y aprueba SOLO «{WRITE_SCOPE}»; escucho en {redirect_uri} (máx. {int(args.timeout)} s).")
-            code = link.wait_for_callback(got, state, args.timeout)
+            if args.paste:
+                say(f"Ábrela en tu navegador y aprueba SOLO «{WRITE_SCOPE}». La página de vuelta dará error: es normal. "
+                    f"Copia la URL completa de la barra de direcciones y déjala en {args.paste_file} (máx. 15 min).")
+                code = link._common.wait_for_pasted_url(
+                    args.paste_file, state, clock=clock or time.monotonic, sleep=sleep or time.sleep)
+            else:
+                say(f"Ábrela en TU navegador y aprueba SOLO «{WRITE_SCOPE}»; escucho en {redirect_uri} (máx. {int(args.timeout)} s).")
+                code = link.wait_for_callback(got, state, args.timeout)
+            say("3/5 Autorización recibida; canjeando el code por el token...")
             tokens = exchange_write(http, ep, client_id, redirect_uri, code, verifier, link)
+            say(f"4/5 Canje correcto (scope: {tokens.get('scope') or WRITE_SCOPE}).")
     except link.LinkError as exc:
         say(f"error: {exc}")
         return 1
     except (httpx.HTTPError, OSError, ValueError) as exc:
         say(f"error: {type(exc).__name__}")
         return 1
+    except Exception as exc:  # noqa: BLE001 - cualquier otro fallo sale con mensaje y código, nunca en silencio
+        say(f"error inesperado: {type(exc).__name__}")
+        return 1
     finally:
         if server:
-            server.shutdown()
-        try:
-            args.url_file.unlink()
-        except OSError:
-            pass
+            link.stop_server(server)
+        link._common.discard(args.url_file)
+        if args.paste:
+            link._common.discard(args.paste_file)      # lleva el code: se borra pase lo que pase
     problem = scope_problem(tokens.get("scope"))
     if problem:
         say(f"error: {problem}. No se entrega ni se usa este token.")
         return 1
-    say(f"Consentimiento recibido (scope: {tokens.get('scope') or WRITE_SCOPE}).")
+    say("5/5 Consentimiento verificado: solo permisos de alcancías.")
     if args.list_tools:
         try:
             tools = (tools_fetcher or (lambda t: asyncio.run(fetch_tools(t))))(tokens["access_token"])
@@ -172,15 +194,7 @@ def run(argv: list[str], http_factory=None, tools_fetcher=None) -> int:
     if not args.host:
         say(f"error: falta el host ssh: usa --host usuario@host o define {HOST_ENV}=usuario@host (o usa --out)")
         return 2
-    import subprocess
-
-    proc = subprocess.run(["ssh", "-o", "BatchMode=yes", args.host, REMOTE.format(space_id=args.space_id)],
-                          input=payload, text=True, capture_output=True, timeout=120)
-    if proc.stdout.strip():
-        say(f"servidor: {proc.stdout.strip()}")
-    if proc.returncode != 0 and proc.stderr.strip():
-        say(f"ssh: {proc.stderr.strip()[:300]}")
-    return proc.returncode
+    return link._common.deliver_ssh(args.host, REMOTE.format(space_id=args.space_id), payload)
 
 
 if __name__ == "__main__":

@@ -126,3 +126,10 @@ como freno), podríamos cerrar el ciclo del apoyo familiar:
 
 Gracias al equipo de belo por abrir el MCP y por la apertura en el grupo. Si algún hallazgo
 no se reproduce de su lado, con gusto compartimos más detalle.
+
+## Hallazgo añadido (28-nov-2026, 13:05): la escritura no se concede a apps de terceros
+
+- **Problema:** al pedir `vaults:read vaults:write` en el registro dinámico, la pantalla de consentimiento muestra solo «Ver las alcancías y lo que rindió cada una», y el canje del code devuelve `scope: vaults:read`. El permiso de escritura se descarta sin aviso.
+- **Evidencia:** consentimiento y canje reales con la cuenta del autor (flujo loopback con PKCE). Una app no puede depositar ni en una alcancía propia del usuario.
+- **Impacto para quien integra:** no se puede probar ninguna operación que mueva dinero, aunque el usuario quiera darle el permiso. Elo tiene construido el depósito a alcancía con doble firma, topes y el código por correo de belo, pero queda apagado.
+- **Sugerencia:** documentar qué scopes de escritura se conceden y a quién, y ofrecer un camino de verificación de apps para la hackathon (o un sandbox) para que el usuario pueda autorizar escrituras acotadas, por ejemplo solo `vaults:write` hacia alcancías propias.

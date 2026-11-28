@@ -17,5 +17,5 @@ export const THRESHOLD_ZERO = "Umbral: 0 no sirve, elige un monto mayor que cero
 /** Título de una fila de apoyo: la persona registrada y, si aún no hay una, el nombre que escribiste («mamá»). */
 export function supportTitle(registeredName: string | undefined, hintName: string | undefined, purpose: string): string {
   const who = registeredName ?? (hintName ? `${hintName} (elige a la persona registrada)` : "Beneficiario");
-  return `${who} · ${purpose || "sin propósito"}`;
+  return purpose ? `${who} · ${purpose}` : who;
 }

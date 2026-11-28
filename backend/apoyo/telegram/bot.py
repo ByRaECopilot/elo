@@ -309,7 +309,7 @@ class TelegramBot:
             return
         await self._out.send(link["space_id"], link, "verification_prompt", dest_id,
                              texts.verification_request(prompt.owner_name, prompt.beneficiary_name, prompt.label,
-                                                        prompt.masked_address))
+                                                        prompt.masked_address, prompt.team))
 
     async def _attempt(self, chat_id: int, message_id: int | None, word: str, link: sqlite3.Row,
                        dest_id: str) -> None:

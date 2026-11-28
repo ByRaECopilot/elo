@@ -53,7 +53,11 @@ export function DetailSheet({ intent, onClose }: { intent: Intent | null; onClos
               <StatusBadge status={badgeFor(intent)} />
             </Row>
             {intent.kind === "support_transfer" && (
-              <Row label="Cómo llega">Transferencia simulada al destino registrado</Row>
+              <Row label="Cómo llega">
+                {intent.team
+                  ? "Dólares digitales (USDT) a su belo, en minutos: simulado"
+                  : "Transferencia simulada al destino registrado"}
+              </Row>
             )}
           </dl>
           {intent.execution?.rail && (

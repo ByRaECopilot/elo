@@ -274,6 +274,28 @@ cifrado aparte, firmante aislado por tests de imports y conciliación contra bel
    topes configurados, el backend habilita la función. Los topes por operación, día y mes valen 0 por
    defecto: sin ellos, no se mueve nada.
 
+#### Aprobar desde el celular (`--paste`)
+
+Si solo tienes el celular a mano, ambos scripts (`belo-write-local.py` y `belo-link-local.py`) aceptan `--paste`:
+
+1. El script hace todo igual (descubrimiento, registro con redirect `http://localhost:8765/callback`, PKCE y
+   `state`) y escribe la URL de autorización en su archivo de siempre, pero **no levanta servidor**.
+2. Abre esa URL en el celular y aprueba. La página de vuelta (`localhost`) da error en el celular: es lo
+   esperado. La barra de direcciones muestra la URL completa con `code` y `state`.
+3. Esa URL se deja en el archivo de `--paste-file` (por defecto `%TEMP%\belo-callback-url.txt`). El script
+   lo revisa cada segundo, hasta 15 minutos. Un archivo viejo se borra al arrancar.
+4. Valida `state`, canjea con el verificador y sigue como siempre (progreso n/5, entrega por ssh o `--out`).
+   Al terminar borra el archivo pegado, sea cual sea el resultado. Si la URL trae `error`, o el `state` no
+   coincide, sale con código distinto de 0 sin canjear. Nunca imprime el `code` ni los tokens.
+
+Listar las herramientas de escritura en este modo:
+
+```
+uv run --with httpx --with mcp python deploy/belo-write-local.py --paste --list-tools
+```
+
+(`--paste-file RUTA` cambia el archivo; sumando `--space-id <id>` con `--host` o `--out`, entrega el token.)
+
 El mismo comando de operador tiene `moves` (lista el estado de cada movimiento), `pause` (pausa o reanuda los
 movimientos del espacio) y `resolve` (cierra a mano un movimiento en estado `unknown` después de mirar la
 app de belo; queda auditado).

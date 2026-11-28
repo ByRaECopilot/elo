@@ -340,7 +340,7 @@ def test_get_mandate_trae_plan_en_lenguaje_simple(api):
     assert "Tienes 15 min para dar tu OK; si no respondes, no se envía." in plain
     assert mv["timezone"] == "America/Lima" and mv["latest_draft"] is None
     assert mv["mandate"]["rules"]["approval_window_minutes"] == 15
-    assert [b["display_name"] for b in mv["beneficiaries"]] == ["Graciela", "Tomás"]
+    assert [b["display_name"] for b in mv["beneficiaries"]] == ["Graciela", "Tomás", "Arjun"]
     assert mv["beneficiaries"][0]["destinations"][0]["masked_address"].endswith("5678")
     assert {d["label"] for d in mv["own_destinations"]} == {"Alquiler · Lima", "Celular e internet", "Viaje a Rosario"}
 

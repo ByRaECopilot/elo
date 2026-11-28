@@ -71,6 +71,23 @@ export function SummaryScreen() {
         <MonthSimple month={month} title="La cuenta" />
       </section>
 
+      {(month.team_payments?.length ?? 0) > 0 && (
+        <section className="mt-3 rounded-lg border border-border bg-surface p-4 shadow-card md:p-5">
+          <h2 className="t-h3">Tu equipo</h2>
+          <ul className="mt-2 divide-y divide-border">
+            {month.team_payments?.map((s) => (
+              <li key={`${s.beneficiary}-${s.purpose}`} className="flex items-start justify-between gap-3 py-3 t-small">
+                <span className="min-w-0">
+                  <span className="block font-semibold">{s.beneficiary}</span>
+                  <span className="block text-muted">{s.purpose}</span>
+                </span>
+                <span className="money shrink-0 text-right font-bold">{s.debit.display}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {month.support_by_purpose.length > 0 && (
         <section className="mt-3 rounded-lg border border-border bg-surface p-4 shadow-card md:p-5">
           <h2 className="t-h3">A quién apoyaste</h2>

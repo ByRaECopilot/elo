@@ -16,5 +16,5 @@ test("un umbral 0 no se confunde con «sin definir»", () => {
 test("el nombre que escribió la persona («mamá») no se pierde mientras no elija a alguien registrado", () => {
   assert.equal(supportTitle(undefined, "mamá", "remedios"), "mamá (elige a la persona registrada) · remedios");
   assert.equal(supportTitle("Graciela", "mamá", "remedios"), "Graciela · remedios");
-  assert.equal(supportTitle(undefined, undefined, ""), "Beneficiario · sin propósito");
+  assert.equal(supportTitle(undefined, undefined, ""), "Beneficiario");
 });

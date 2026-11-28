@@ -16,7 +16,7 @@ from typing import Literal
 
 from apoyo.agent import choose_option
 from apoyo.config import Settings
-from apoyo.cuts import next_cut_at, obligations_due_at
+from apoyo.cuts import next_cut_at, obligations_due_at, team_due_at
 from apoyo.domain import MandateRules, Money, business_month, iso, month_bounds_utc, parse_iso
 from apoyo.domain.ports import Notifier, NullNotifier
 from apoyo.domain.types import Choice, FxRate, PlanMenu, PlannedMove
@@ -58,7 +58,7 @@ def _fx_dict(fx: FxRate | None) -> dict | None:
 def move_to_dict(m: PlannedMove) -> dict:
     return {"move_key": m.move_key, "kind": m.kind, "label": m.label, "pay": m.pay.to_dict(), "debit": m.debit.to_dict(),
             "fx": _fx_dict(m.fx), "beneficiary_id": m.beneficiary_id, "destination_id": m.destination_id,
-            "purpose": m.purpose}
+            "purpose": m.purpose, "team": m.team}
 
 
 def menu_to_options(menu: PlanMenu) -> list[dict]:
@@ -252,7 +252,8 @@ class Pipeline:
 
     # ------------------------------------------------------------------ planificación compartida
     async def _fx_table(self, mandate: MandateRules) -> dict[str, FxRate | None]:
-        currencies = {o.pay_currency for o in mandate.obligations} | {s.pay_currency for s in mandate.support}
+        currencies = ({o.pay_currency for o in mandate.obligations} | {s.pay_currency for s in mandate.support}
+                      | {t.pay_currency for t in mandate.team})
         currencies.discard("USD")
         table: dict[str, FxRate | None] = {}
         for cur in currencies:
@@ -274,5 +275,6 @@ class Pipeline:
             unplanned_income_total=sum(m["amount_minor"] for m in L.unplanned_incomes(space_id)), mandate=rules)
         first_month = business_month(parse_iso(L.first_mandate(space_id)["signed_at"]), tz)
         due = obligations_due_at(rules, tz, scheduled_for, first_month, L.covered_obligations(space_id, now))
-        menu = build_menu(rules, Money(base, "USD"), state, await self._fx_table(rules), due)
+        team = team_due_at(rules, [(m["counterparty"], m["description"]) for m in incomes])
+        menu = build_menu(rules, Money(base, "USD"), state, await self._fx_table(rules), due, team)
         return rules, menu, choose_option(menu)

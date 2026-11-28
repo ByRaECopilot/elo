@@ -3,10 +3,11 @@ import { api, ApiError } from "../../api";
 import type { DestinationKind } from "../../api/types";
 import { useToast } from "../../components/Toast";
 import { useStore } from "../../store/AppStore";
+import { isTeamRole } from "../../lib/team";
 import { BeloContactPicker } from "./BeloContactPicker";
 import { EditSheet, type Field } from "./EditSheet";
 
-export type RegisterKind = "biller" | "person";
+export type RegisterKind = "biller" | "person" | "collaborator";
 
 const required = (msg: string) => (v: string) => (v.trim() ? null : msg);
 const KINDS: { value: DestinationKind; label: string }[] = [
@@ -22,8 +23,31 @@ const BILLER_FIELDS: Field[] = [
 const PERSON_FIELDS: Field[] = [
   { name: "display_name", label: "Nombre", kind: "text", validate: required("Escribe su nombre.") },
   { name: "relationship", label: "Quién es para ti", kind: "text", validate: required("Escribe el parentesco, por ejemplo mamá.") },
-  { name: "kind", label: "Dónde recibe", kind: "select", options: KINDS, validate: required("Elige dónde recibe.") },
-  { name: "address", label: "Cuenta, celular o usuario de belo", kind: "text", validate: required("Escribe dónde recibe.") },
+  {
+    name: "kind",
+    label: "Dónde recibe",
+    kind: "select",
+    options: KINDS,
+    // un colaborador siempre recibe en su belo: se elige solo
+    validate: (v, all) => (isTeamRole(all.relationship) || v.trim() ? null : "Elige dónde recibe."),
+  },
+  {
+    name: "address",
+    label: "Cuenta, celular o usuario de belo (colaborador: su usuario de belo o dirección USDT)",
+    kind: "text",
+    validate: required("Escribe dónde recibe."),
+  },
+  {
+    name: "secret_word",
+    label: "Palabra secreta (díctasela por llamada, no por mensaje)",
+    kind: "text",
+    validate: (v) => (v.trim().length >= 4 ? null : "Elige una palabra de al menos 4 letras."),
+  },
+];
+
+const COLLABORATOR_FIELDS: Field[] = [
+  { name: "display_name", label: "Nombre", kind: "text", validate: required("Escribe su nombre.") },
+  { name: "address", label: "Su usuario de belo o dirección USDT", kind: "text", validate: required("Escribe dónde recibe.") },
   {
     name: "secret_word",
     label: "Palabra secreta (díctasela por llamada, no por mensaje)",
@@ -41,21 +65,24 @@ export function RegisterSheet({ kind, onClose }: { kind: RegisterKind | null; on
   const toast = useToast();
   /** Si el destino falla tras crear a la persona, el reintento no la duplica. */
   const created = useRef<{ key: string; id: string } | null>(null);
-  const fields = kind === "person" ? PERSON_FIELDS : BILLER_FIELDS;
+  const fields = kind === "person" ? PERSON_FIELDS : kind === "collaborator" ? COLLABORATOR_FIELDS : BILLER_FIELDS;
   const initial = useMemo(() => ({ kind: "bank_account" }), []);
 
   async function save(v: Record<string, string>) {
     try {
-      if (kind === "person") {
-        const key = `${v.display_name.trim()}|${v.relationship.trim()}`;
+      if (kind === "person" || kind === "collaborator") {
+        const relationship = kind === "collaborator" ? "colaborador" : v.relationship.trim();
+        const team = isTeamRole(relationship);
+        const destKind: DestinationKind = team ? "belo_tag" : (v.kind as DestinationKind);
+        const key = `${v.display_name.trim()}|${relationship}`;
         if (created.current?.key !== key) {
-          const b = await api.createBeneficiary({ display_name: v.display_name.trim(), relationship: v.relationship.trim() });
+          const b = await api.createBeneficiary({ display_name: v.display_name.trim(), relationship });
           created.current = { key, id: b.id };
         }
         await api.createDestination({
-          kind: v.kind as DestinationKind,
+          kind: destKind,
           address: v.address.trim(),
-          label: `${v.display_name.trim()} · ${KINDS.find((k) => k.value === v.kind)?.label ?? ""}`,
+          label: `${v.display_name.trim()} · ${team ? "belo" : (KINDS.find((k) => k.value === v.kind)?.label ?? "")}`,
           beneficiary_id: created.current.id,
           secret_word: v.secret_word.trim(),
           secret_shared_by_call: true,
@@ -65,7 +92,7 @@ export function RegisterSheet({ kind, onClose }: { kind: RegisterKind | null; on
       }
       created.current = null;
       await refreshMandate();
-      toast(kind === "person" ? "Persona registrada." : "Destino de pago registrado.");
+      toast(kind === "collaborator" ? "Colaborador registrado." : kind === "person" ? "Persona registrada." : "Destino de pago registrado.");
       onClose();
     } catch (e) {
       toast(
@@ -82,7 +109,7 @@ export function RegisterSheet({ kind, onClose }: { kind: RegisterKind | null; on
     <EditSheet
       key={kind ?? "closed"}
       open={kind !== null}
-      title={kind === "person" ? "Nueva persona" : "Nuevo destino de pago"}
+      title={kind === "person" ? "Nueva persona" : kind === "collaborator" ? "Nuevo colaborador" : "Nuevo destino de pago"}
       fields={fields}
       initial={kind === "person" ? initial : {}}
       onSave={(v) => void save(v)}

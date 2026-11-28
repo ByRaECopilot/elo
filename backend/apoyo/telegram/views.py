@@ -31,6 +31,7 @@ class VerificationPrompt:
     label: str
     masked_address: str
     attempts_left: int             # intentos que le quedan a la ronda vigente
+    team: bool = False             # es un colaborador (pagos del proyecto), no un familiar (apoyo)
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,7 @@ class VerificationOutcome:
     status: Literal["verified", "held"]
     beneficiary_name: str
     label: str
+    team: bool = False
 
 
 class SpaceViews(Protocol):

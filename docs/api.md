@@ -125,7 +125,7 @@ mostrando como propuesta, no como ejecutado.
 | `GET /mandate` | — | El plan vigente, beneficiarios, cuentas propias, zona horaria y el último borrador de Telegram |
 | `POST /mandate/draft` | `{text}` (1 a 2000) | Única llamada al modelo desde la web. Devuelve un borrador sin identificadores; **no se aplica** |
 | `POST /mandate` | `{base_version, rules, acknowledged_warnings}` | Firma el plan. 409 si `base_version` no es la vigente; 422 `MANDATE_INVALID` con la lista completa de problemas |
-| `POST /beneficiaries` | `{display_name, relationship}` | Alta de un familiar |
+| `POST /beneficiaries` | `{display_name, relationship}` | Alta de un familiar o, si `relationship` dice «colaborador» (o «colaboradora», «equipo»), de un colaborador de «Tu equipo» |
 | `POST /destinations` | ver abajo | Única vía para crear o cambiar una cuenta de destino |
 | `POST /destinations/{id}/secret` | `{secret_word, secret_shared_by_call: true}` | Abre una ronda nueva de verificación (solo si está pendiente o retenida) |
 | `POST /expenses/{id}/label` | `{category?, note?}` | Cambia la categoría o deja un detalle de hasta 60 caracteres |
@@ -145,7 +145,8 @@ mostrando como propuesta, no como ejecutado.
 ```
 
 Con `beneficiary_id`, el tipo puede ser `phone`, `belo_tag` o `bank_account`, y la palabra secreta es
-obligatoria. Sin `beneficiary_id`, el tipo es `biller` (un pago propio, como el alquiler) y no lleva
+obligatoria. Un colaborador solo recibe en un belo: su tipo es `belo_tag` y la dirección es su usuario de belo
+o una dirección USDT (`0x…` o Tron `T…`; la dirección conserva sus mayúsculas), con la misma palabra secreta. Sin `beneficiary_id`, el tipo es `biller` (un pago propio, como el alquiler) y no lleva
 palabra. Los códigos de `422 DESTINATION_INVALID` (`SECRET_REQUIRED`, `SECRET_NOT_ALLOWED`,
 `SECRET_TOO_WEAK`, `SHARED_BY_CALL_REQUIRED`, `KIND_NOT_ALLOWED`, `INVALID_REPLACEMENT`,
 `UNKNOWN_BENEFICIARY`) explican qué falló. La respuesta incluye una invitación de Telegram para el
@@ -155,7 +156,22 @@ Al firmar el plan (`POST /mandate`), un destino pendiente o retenido **se acepta
 enviar, para que puedas firmar mientras tu familiar confirma. Los problemas que reporta el 422 son, entre
 otros: `SUPPORT_BEFORE_OBLIGATIONS` (falta el acuse en `acknowledged_warnings`),
 `UNREGISTERED_DESTINATION`, `UNKNOWN_BENEFICIARY`, `DESTINATION_BENEFICIARY_MISMATCH`,
-`OBLIGATION_DESTINATION_KIND`, `DUPLICATE_KEY` y `DUPLICATE_CUT_RULE`.
+`OBLIGATION_DESTINATION_KIND`, `DUPLICATE_KEY` y `DUPLICATE_CUT_RULE`. Para «Tu equipo» también:
+`TEAM_BENEFICIARY_NOT_COLLABORATOR` (una regla de `team` apunta a alguien que no es colaborador) y
+`SUPPORT_BENEFICIARY_IS_TEAM` (un colaborador no se paga como apoyo familiar).
+
+#### «Tu equipo» en el plan y en las intenciones
+
+- `rules.team` (opcional, por defecto vacío) es una lista de
+  `{beneficiary_id, destination_id, project, pay_amount_minor, pay_currency}`: el colaborador recibe ese monto
+  cuando entra un cobro cuyo pagador o descripción contiene `project` (sin distinguir mayúsculas ni tildes). Sale
+  una vez por corte.
+- `rules.priority_order` ahora tiene cinco cubos (`obligations`, `team`, `support`, `buffer`, `savings`). Un plan
+  firmado con cuatro se lee con `team` justo antes de `support`.
+- Cada intención trae `team: true` si paga a un colaborador (sigue siendo `kind: "support_transfer"`, con
+  `purpose: "proyecto"`); los movimientos de la vista previa traen el mismo `team`.
+- `GET /summary` agrega `team` (lo pagado a tu equipo), la línea `{key: "team", label: "Tu equipo"}` (solo cuando
+  ya se pagó algo) y `team_payments`. `support_by_purpose` y el tope de apoyo del mes no cuentan al equipo.
 
 ### Aprobaciones y pausa
 
@@ -255,7 +271,7 @@ Solo funcionan con el proveedor simulado; con otro, responden 404.
 
 | Método y ruta | Cuerpo | Notas |
 |---|---|---|
-| `POST /demo/collection` | `{payer, amount_minor?, client_request_id}` | Inyecta un cobro de prueba (`us_client` o `freelance_project`). **No corre ningún corte**; es idempotente por `client_request_id` |
+| `POST /demo/collection` | `{payer, amount_minor?, client_request_id}` | Inyecta un cobro de prueba (`us_client`, `freelance_project` o `agency_project`, el «Proyecto con agencia de EE. UU.» que activa el pago a Arjun). **No corre ningún corte**; es idempotente por `client_request_id` |
 | `POST /demo/cut` | `{in_seconds?}` | De 10 a 3600, por defecto 120. Programa un corte de prueba y despierta al scheduler; corre a más tardar un segundo después de la hora |
 | `POST /demo/card-purchase` | — | Simula una compra con la tarjeta y la categoriza. 409 `CARD_DECLINED` si no hay saldo |
 | `POST /demo/beneficiary-reply` | `{destination_id, word}` | Hace de familiar que responde la palabra secreta, con el mismo servicio que usa Telegram |

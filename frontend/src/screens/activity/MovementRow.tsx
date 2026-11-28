@@ -1,4 +1,4 @@
-import { ChevronRight, CreditCard, HeartHandshake, Landmark, PiggyBank, type LucideIcon } from "lucide-react";
+import { ChevronRight, CreditCard, HeartHandshake, Landmark, PiggyBank, Users, type LucideIcon } from "lucide-react";
 import type { Intent, Money } from "../../api/types";
 import { Amount } from "../../components/Amount";
 import { YieldNote } from "../../components/feedback";
@@ -22,7 +22,7 @@ type Props = {
 /** Una frase completa por movimiento: qué, cuánto, por qué y qué regla (design-system §5.4). */
 export function MovementRow({ intent, processing, onDetail, onReceipt }: Props) {
   const { mandate, app } = useStore();
-  const Icon = ICON[intent.kind];
+  const Icon = intent.team ? Users : ICON[intent.kind];
   const status = processing ? "en-proceso" : badgeFor(intent);
   const approved = intent.approval?.decision === "approved" && intent.status === "executed";
   const auto = intent.status === "executed" && intent.verdict?.outcome === "auto" && !approved;

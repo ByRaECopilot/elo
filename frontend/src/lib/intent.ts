@@ -3,6 +3,7 @@ import type { BadgeStatus } from "../components/StatusBadge";
 import { fmtBps, fmtMinor } from "./format";
 
 export function intentTitle(i: Intent): string {
+  if (i.team) return `Tu equipo · ${i.beneficiary?.display_name ?? "tu colaborador"} · ${i.purpose ?? "proyecto"}`;
   if (i.kind === "support_transfer") {
     const who = i.beneficiary?.display_name ?? "tu familia";
     return i.purpose ? `Apoyo a ${who} · ${i.purpose}` : `Apoyo a ${who}`;
@@ -30,6 +31,7 @@ export function ruleName(i: Intent, rules: MandateRules | null): string {
   const code = i.verdict?.primary_code;
   if (code && CODE_NAMES[code]) return CODE_NAMES[code];
   if (i.kind === "own_payment") return "Tus pagos";
+  if (i.team) return rules ? `Tu equipo · umbral ${fmtMinor(rules.approval_threshold_minor, "USD")}` : "Tu equipo";
   if (i.kind === "savings_conversion")
     return rules ? `Ahorro ${fmtBps(rules.savings.surplus_bps)} del sobrante` : "Ahorro del sobrante";
   return rules ? `Apoyo · umbral ${fmtMinor(rules.approval_threshold_minor, "USD")}` : "Apoyo";

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 
+from apoyo.domain import is_team_role
 from apoyo.domain.ports import Notifier, VerifyResult
 from apoyo.domain.verification import MAX_FAILED_ATTEMPTS, DestinationVerification
 from apoyo.ledger import Ledger
@@ -30,6 +31,8 @@ from .secret import SecretHash, hash_secret_async, secret_problems, verify_secre
 log = logging.getLogger("apoyo.verification")
 
 FAMILY_KINDS = ("phone", "belo_tag", "bank_account")
+TEAM_KINDS = ("belo_tag",)       # un colaborador recibe en su belo: usuario de belo o dirección USDT
+_CHAIN_ADDRESS = re.compile(r"^(0x[0-9a-fA-F]{40}|T[1-9A-HJ-NP-Za-km-z]{33})$")
 _SPACES = re.compile(r"\s+")
 
 
@@ -40,6 +43,8 @@ def normalize_address(kind: str, address: str) -> str:
         digits = re.sub(r"\D", "", text)
         return ("+" if text.startswith("+") else "") + digits
     if kind == "belo_tag":
+        if _CHAIN_ADDRESS.match(text):      # una dirección USDT no es un usuario: en Tron las mayúsculas cuentan
+            return text.casefold() if text.startswith("0x") else text
         return text.lstrip("@").casefold()
     if kind == "bank_account":
         return re.sub(r"[\s\-]", "", text).casefold()
@@ -77,7 +82,7 @@ class VerificationService:
             if ben is None or ben["space_id"] != space_id:
                 codes.append("UNKNOWN_BENEFICIARY")
                 ben = None
-            if kind not in FAMILY_KINDS:
+            if kind not in (TEAM_KINDS if ben is not None and is_team_role(ben["relationship"]) else FAMILY_KINDS):
                 codes.append("KIND_NOT_ALLOWED")
             if word is None:
                 codes.append("SECRET_REQUIRED")

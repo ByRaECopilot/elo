@@ -14,7 +14,7 @@ export type Quote = {
 export type PolicyCode = string;
 
 /* 3.2 Mandato */
-export type Bucket = "obligations" | "support" | "buffer" | "savings";
+export type Bucket = "obligations" | "team" | "support" | "buffer" | "savings";
 export type CutRule =
   | { kind: "weekly"; weekday: number; time: string }
   | { kind: "monthly_day"; day: number; time: string }
@@ -38,6 +38,14 @@ export type MandateRules = {
     purpose: string;
     pay_amount_minor: number;
     pay_currency: "ARS" | "PEN" | "USD";
+  }[];
+  /** Pagos a colaboradores: salen cuando entra el cobro del proyecto (el texto `project` aparece en el pagador). */
+  team?: {
+    beneficiary_id: string;
+    destination_id: string;
+    project: string;
+    pay_amount_minor: number;
+    pay_currency: "USD" | "PEN" | "ARS";
   }[];
   support_cap_income_bps: number;
   buffer_target_minor: number;
@@ -185,6 +193,8 @@ export type PlannedMove = {
   beneficiary_id: string | null;
   destination_id: string | null;
   purpose: string | null;
+  /** Pago a un colaborador (propósito «proyecto»). */
+  team?: boolean;
 };
 export type Rail = {
   token: "ARGt" | "PERt" | "USDT" | "USDC";
@@ -197,6 +207,8 @@ export type Intent = {
   cut_run_id: string;
   plan_id: string;
   kind: IntentKind;
+  /** Pago a un colaborador: es de tipo apoyo, pero se muestra como «Tu equipo». */
+  team?: boolean;
   status: IntentStatus;
   obligation_month: string | null;
   pay: Money;
@@ -289,12 +301,14 @@ export type AppState = {
 };
 
 /* 3.7 Tu mes, en simple */
-export type MonthLineKey = "came_in" | "own_payments" | "support" | "saved" | "buffer" | "expenses" | "pending_ok" | "to_split";
+export type MonthLineKey = "came_in" | "own_payments" | "team" | "support" | "saved" | "buffer" | "expenses" | "pending_ok" | "to_split";
 export type MonthLine = { key: MonthLineKey; label: string; amount: Money; sign: "+" | "-" };
 export type MonthInSimple = {
   month: string;
   came_in: Money;
   own_payments: Money;
+  /** Lo pagado a tu equipo (colaboradores); la línea «Tu equipo» solo aparece si es mayor que cero. */
+  team?: Money;
   support: Money;
   saved: Money;
   buffer: Money;
@@ -312,6 +326,7 @@ export type MonthInSimple = {
   lines: MonthLine[];
   yield: YieldView | null;
   support_by_purpose: { purpose: string; beneficiary: string; pay: Money; debit: Money }[];
+  team_payments?: { purpose: string; beneficiary: string; pay: Money; debit: Money }[];
   text: string;
 };
 
@@ -405,7 +420,7 @@ export type BeloTxRead = { status: BeloReadStatus; transaction?: BeloTxDetail };
 
 export type SessionKind = "demo" | "owner";
 export type SessionInfo = { space_id: string; csrf_token: string; kind: SessionKind };
-export type DemoPayer = "us_client" | "freelance_project";
+export type DemoPayer = "us_client" | "freelance_project" | "agency_project";
 export type ApprovalDecision = "approve" | "reject";
 
 /* Mover el ahorro a una alcancía real de belo (ADR-0002). Los montos van en centavos enteros de la moneda de la alcancía. */

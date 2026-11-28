@@ -30,10 +30,16 @@ class ExplanationFields(BaseModel):
 
 
 PROPOSAL_NOTE = "Elo propone; todavía no mueve dinero en tu belo."
+TEAM_SAVINGS_NOTE = "Por banco te habría costado comisión y días; por belo, minutos."
 
 
 def _opt(prefix: str, value: str | None, suffix: str = "") -> str:
     return f"{prefix}{value}{suffix}" if value else ""
+
+
+def _differs(amount_usd: str, amount_local: str, fx_note: str | None) -> str | None:
+    """El equivalente en USD solo se dice si el pago no es ya en dólares."""
+    return None if amount_usd == amount_local else f"{amount_usd}{fx_note or ''}"
 
 
 def render(f: ExplanationFields) -> str:
@@ -46,6 +52,16 @@ def render(f: ExplanationFields) -> str:
     if t == "support.pending_approval":
         return (f"Preparé {f.amount_local} ({f.amount_usd}) para {f.beneficiary}{_opt(' (', f.purpose, ')')}. "
                 f"{f.rule_text} Queda reservado; si no respondes antes de las {f.expires_local}, no se envía.")
+    if t == "team.executed":
+        return (f"Pagué {f.amount_local}{_opt(' (', _differs(f.amount_usd, f.amount_local, f.fx_note), ')')} a "
+                f"{f.beneficiary} por el {f.purpose}. {TEAM_SAVINGS_NOTE} {f.rule_text}")
+    if t == "team.pending_approval":
+        return (f"Preparé {f.amount_local}{_opt(' (', _differs(f.amount_usd, f.amount_local, None), ')')} para "
+                f"{f.beneficiary}{_opt(' (', f.purpose, ')')}. {f.rule_text} Queda reservado; si no respondes antes de "
+                f"las {f.expires_local}, no se envía.")
+    if t == "team.proposed":
+        return (f"Propongo pagar {f.amount_local}{_opt(' (', _differs(f.amount_usd, f.amount_local, f.fx_note), ')')} a "
+                f"{f.beneficiary} por el {f.purpose}. {PROPOSAL_NOTE}")
     if t == "savings.executed":
         return (f"Aparté {f.amount_usd} en dólares digitales en {f.counterpart}{_opt(' (', f.goal_progress, ')')}. "
                 "El rendimiento es variable y puede bajar: no está garantizado.")
@@ -113,16 +129,18 @@ def month_name(month: str) -> str:
 def month_simple(*, month: str, came_in: str, own: str, support: str, support_items: list[tuple[str, str]],
                  saved: str, buffer: str, pending_ok: str | None, to_split: str | None, free_label: str,
                  free: str, expenses: str | None = None, expense_items: list[tuple[str, str]] | None = None,
-                 proposal: bool = False) -> str:
+                 proposal: bool = False, team: str | None = None) -> str:
     """`month.simple`: expenses, pending_ok y to_split solo aparecen cuando son mayores que cero (se pasan como None si
     no). `expense_items` son (categoría, monto) de mayor a menor. Con `proposal` (datos reales de belo) pagos, apoyo y
-    ahorro son lo que Elo propone, no lo que hizo."""
+    ahorro son lo que Elo propone, no lo que hizo. `team` (lo pagado a tu equipo) solo aparece cuando es mayor que cero."""
     purposes = f" ({support_purposes(support_items)})" if support_items else ""
     if proposal:
-        text = (f"En {month_name(month)} entraron {came_in} a tu belo. Elo propone pagar {own} de lo tuyo, apoyar con "
+        crew = f"pagar {team} a tu equipo, " if team else ""
+        text = (f"En {month_name(month)} entraron {came_in} a tu belo. Elo propone pagar {own} de lo tuyo, {crew}apoyar con "
                 f"{support}, guardar {saved} y dejar {buffer} de reserva; todavía no mueve dinero en tu belo.")
     else:
-        text = (f"En {month_name(month)} entraron {came_in}. Pagaste {own} de lo tuyo, apoyaste con {support}{purposes}, "
+        crew = f"pagaste {team} a tu equipo, " if team else ""
+        text = (f"En {month_name(month)} entraron {came_in}. Pagaste {own} de lo tuyo, {crew}apoyaste con {support}{purposes}, "
                 f"guardaste {saved} y dejaste {buffer} de reserva.")
     if expenses:
         detail = f" ({_join_es([f'{label} {amount}' for label, amount in expense_items])})" if expense_items else ""
@@ -145,7 +163,8 @@ def period_text(*, next_local: str | None, collected: str, collections: int) -> 
             "no muevo nada hasta el corte.")
 
 
-_BUCKET_ES = {"obligations": "tus pagos propios", "support": "tu apoyo", "buffer": "tu reserva", "savings": "tu ahorro"}
+_BUCKET_ES = {"obligations": "tus pagos propios", "team": "tu equipo", "support": "tu apoyo", "buffer": "tu reserva",
+              "savings": "tu ahorro"}
 
 
 def trim_text(trim_reason: str, *, cap: str, buckets_before: list[str]) -> str:
@@ -160,19 +179,21 @@ def trim_text(trim_reason: str, *, cap: str, buckets_before: list[str]) -> str:
 def cut_text(*, outcome: str, cut_local: str, base: str | None = None, own: str | None = None,
              support: str | None = None, buffer: str | None = None, saved: str | None = None,
              pending_text: str | None = None, support_sent: str | None = None, support_wanted: str | None = None,
-             trim: str | None = None, proposal: bool = False) -> str:
+             trim: str | None = None, proposal: bool = False, team: str | None = None) -> str:
     """Plantillas `cut.*`. `trim` (el `trim_text` ya armado) agrega `cut.trimmed` a `cut.planned`. `proposal` es el
-    corte sobre datos reales de belo: reparte lo mismo pero solo como propuesta (`cut.proposed`)."""
+    corte sobre datos reales de belo: reparte lo mismo pero solo como propuesta (`cut.proposed`). `team` (lo que se paga
+    a tu equipo) solo se dice cuando ese corte pagó algo: sin él la frase es la de siempre."""
+    crew = f"tu equipo {team}, " if team else ""
     if outcome == "planned" and proposal:
         text = (f"Corte del {cut_local}: con {base} que cobraste en el período propongo pagos propios {own}, "
-                f"apoyo {support}, reserva {buffer} y ahorro {saved}.")
+                f"{crew}apoyo {support}, reserva {buffer} y ahorro {saved}.")
         if trim:
             text += (f" No alcanza para todo el apoyo: propongo {support_sent} de {support_wanted}, en la misma "
                      f"proporción para cada uno, {trim}.")
         return f"{text} {PROPOSAL_NOTE}"
     if outcome == "planned":
         text = (f"Corte del {cut_local}: repartí {base} que cobraste en el período. Pagos propios {own}, "
-                f"apoyo {support}, reserva {buffer}, ahorro {saved}.")
+                f"{crew}apoyo {support}, reserva {buffer}, ahorro {saved}.")
         if pending_text:
             text += f" Necesita tu OK: {pending_text}."
         if trim:
@@ -204,6 +225,11 @@ def cuts_plain(schedule: CutSchedule, tz: str) -> str:
     return f"Cortes: {_join_es([_cut_rule_plain(r) for r in schedule.rules])} (hora de {place})."
 
 
+def priority_plain(rules: MandateRules) -> list[str]:
+    """El orden del plan para mostrar: «tu equipo» solo cuenta si el plan tiene colaboradores."""
+    return [b for b in rules.priority_order if b != "team" or rules.team]
+
+
 def rules_plain(rules: MandateRules, beneficiary_names: dict[str, str], tz: str = "America/Lima") -> list[str]:
     out: list[str] = [cuts_plain(rules.cut_schedule, tz)]
     for o in rules.obligations:
@@ -213,6 +239,10 @@ def rules_plain(rules: MandateRules, beneficiary_names: dict[str, str], tz: str 
         name = beneficiary_names.get(s.beneficiary_id, "tu beneficiario")
         out.append(f"Apoyo a {name} ({s.purpose}): {Money(s.pay_amount_minor, s.pay_currency).display} al mes, "
                    "repartido en tus cortes.")
+    for tm in rules.team:
+        name = beneficiary_names.get(tm.beneficiary_id, "tu colaborador")
+        out.append(f"Equipo: a {name} le pago {Money(tm.pay_amount_minor, tm.pay_currency).display} cuando cobras "
+                   f"«{tm.project}», antes del apoyo y en minutos por belo.")
     out.append(f"Todo el apoyo junto no pasa de {pct_text(rules.support_cap_income_bps)} de lo que cobras en el mes.")
     out.append(f"Reserva: {Money(rules.buffer_target_minor, 'USD').display} se quedan en tu cuenta.")
     sv = rules.savings
@@ -223,5 +253,5 @@ def rules_plain(rules: MandateRules, beneficiary_names: dict[str, str], tz: str 
                f"ninguno pasa de {Money(rules.per_move_cap_minor, 'USD').display}.")
     out.append(f"Tienes {rules.approval_window_minutes} min para dar tu OK; si no respondes, no se envía.")
     out.append("Orden de prioridad: " + ", ".join(_BUCKET_ES[b].removeprefix("tus ").removeprefix("tu ")
-                                                  for b in rules.priority_order) + ".")
+                                                  for b in priority_plain(rules)) + ".")
     return out

@@ -31,8 +31,18 @@ export type SupRow = {
   currency: Currency;
   destination_id: string;
 };
+/** Pago a un colaborador: sale cuando entra el cobro cuyo pagador dice `project`. */
+export type TeamRow = {
+  id: string;
+  beneficiary_id: string;
+  project: string;
+  amount: string;
+  currency: Currency;
+  destination_id: string;
+};
 export type Form = {
   obligations: OblRow[];
+  team: TeamRow[];
   support: SupRow[];
   capPct: string;
   buffer: string;
@@ -44,6 +54,7 @@ export type Form = {
 
 export const EMPTY_FORM: Form = {
   obligations: [],
+  team: [],
   support: [],
   capPct: "",
   buffer: "",
@@ -83,6 +94,15 @@ export function draftToForm(draft: MandateDraft, view: MandateView): { form: For
         destination_id: o.destination_id || known?.obligations.find((k) => k.key === o.key)?.destination_id || "",
       };
     }),
+    // el borrador solo habla de pagos y apoyo: el equipo ya firmado se conserva para no perderlo al reescribir el plan
+    team: (known?.team ?? []).map((t) => ({
+      id: newId("team"),
+      beneficiary_id: t.beneficiary_id,
+      project: t.project,
+      amount: txt(t.pay_amount_minor),
+      currency: t.pay_currency,
+      destination_id: t.destination_id,
+    })),
     support: (r.support ?? []).map((s) => {
       const id = newId("sup");
       suggested.add(id);
@@ -117,20 +137,21 @@ const MISSING: Record<string, string> = {
   support_cap_income_bps: "tope de apoyo",
   buffer_target_minor: "reserva",
   savings: "ahorro",
-  approval_threshold_minor: "umbral de visto",
+  approval_threshold_minor: "umbral de OK",
 };
 export const missingLabels = (missing: string[]) => missing.map((m) => MISSING[m]).filter(Boolean);
 
 /** ¿Está completo y es coherente para firmar? */
 export function formIssues(f: Form): string[] {
   const out: string[] = [];
-  if (!f.obligations.length && !f.support.length) out.push("pagos o apoyo");
+  if (!f.obligations.length && !f.support.length && !f.team.length) out.push("pagos o apoyo");
   if (f.obligations.some((o) => !o.label.trim() || !isDay(o.due_day) || !isPositive(o.amount) || !o.destination_id)) out.push("pagos");
+  if (f.team.some((t) => !t.beneficiary_id || !t.project.trim() || !isPositive(t.amount) || !t.destination_id)) out.push("equipo");
   if (f.support.some((s) => !s.beneficiary_id || !s.purpose.trim() || !isPositive(s.amount) || !s.destination_id)) out.push("apoyo");
   if (!isPct(f.capPct)) out.push("tope de apoyo");
   if (!isPositive(f.buffer)) out.push("reserva");
   if (!f.goalName.trim() || !isPositive(f.goalTarget) || !isPct(f.surplusPct)) out.push("ahorro");
-  if (!isPositive(f.threshold)) out.push("umbral de visto");
+  if (!isPositive(f.threshold)) out.push("umbral de OK");
   return out;
 }
 
@@ -140,7 +161,7 @@ export function formToRules(f: Form, base: MandateRules | null, draftRules: Mand
   return {
     base_currency: "USD",
     expected_monthly_income_minor: base?.expected_monthly_income_minor ?? draftRules?.expected_monthly_income_minor ?? 0,
-    priority_order: base?.priority_order ?? ["obligations", "support", "buffer", "savings"],
+    priority_order: base?.priority_order ?? ["obligations", "team", "support", "buffer", "savings"],
     obligations: f.obligations.map((o) => ({
       key: o.key,
       label: o.label.trim(),
@@ -148,6 +169,13 @@ export function formToRules(f: Form, base: MandateRules | null, draftRules: Mand
       pay_amount_minor: majorToMinor(num(o.amount)),
       pay_currency: o.currency,
       due_day: num(o.due_day),
+    })),
+    team: f.team.map((t) => ({
+      beneficiary_id: t.beneficiary_id,
+      destination_id: t.destination_id,
+      project: t.project.trim(),
+      pay_amount_minor: majorToMinor(num(t.amount)),
+      pay_currency: t.currency,
     })),
     support: f.support.map((s) => ({
       beneficiary_id: s.beneficiary_id,

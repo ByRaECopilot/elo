@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from apoyo.domain import MandateRules, business_month, iso, parse_iso
+from apoyo.domain import MandateRules, business_month, is_team_role, iso, parse_iso
 from apoyo.domain.ports import WebActor
 from apoyo.domain.timeutil import local_stamp
 from apoyo.domain.types import ApoyoError
@@ -49,11 +49,12 @@ class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-PAYERS = {"us_client": ("Cliente de EE. UU.", 120_000), "freelance_project": ("Proyecto freelance", 80_000)}
+PAYERS = {"us_client": ("Cliente de EE. UU.", 120_000), "freelance_project": ("Proyecto freelance", 80_000),
+          "agency_project": ("Proyecto con agencia de EE. UU.", 80_000)}
 
 
 class CollectionBody(_Body):
-    payer: Literal["us_client", "freelance_project"]
+    payer: Literal["us_client", "freelance_project", "agency_project"]
     amount_minor: StrictInt | None = Field(default=None, ge=1, le=10_000_000_000)
     client_request_id: str = Field(min_length=1, max_length=80)
 
@@ -272,7 +273,8 @@ async def sign_mandate(request: Request, body: SignBody, ctx: SessionCtx = Depen
                 "SUPPORT_BEFORE_OBLIGATIONS" not in body.acknowledged_warnings:
             details.append({"path": "priority_order", "code": "SUPPORT_BEFORE_OBLIGATIONS"})
         # Un destino pendiente, retenido o reemplazado se acepta al firmar: el bloqueo es al enviar (política).
-        dest_ids = {o.destination_id for o in rules.obligations} | {s.destination_id for s in rules.support}
+        dest_ids = ({o.destination_id for o in rules.obligations} | {s.destination_id for s in rules.support}
+                    | {m.destination_id for m in rules.team})
         own_space: set[str] = set()
         for did in sorted(dest_ids):
             d = L.destination(did)
@@ -284,8 +286,21 @@ async def sign_mandate(request: Request, body: SignBody, ctx: SessionCtx = Depen
             b = L.beneficiary(s.beneficiary_id)
             if b is None or b["space_id"] != ctx.space_id:
                 details.append({"path": f"beneficiary_id:{s.beneficiary_id}", "code": "UNKNOWN_BENEFICIARY"})
+            elif is_team_role(b["relationship"]):      # un colaborador se paga desde «Tu equipo», no como apoyo familiar
+                details.append({"path": f"beneficiary_id:{s.beneficiary_id}", "code": "SUPPORT_BENEFICIARY_IS_TEAM"})
             elif s.destination_id in own_space and L.destination(s.destination_id)["beneficiary_id"] != s.beneficiary_id:
                 details.append({"path": f"destination_id:{s.destination_id}", "code": "DESTINATION_BENEFICIARY_MISMATCH"})
+        for m in rules.team:
+            b = L.beneficiary(m.beneficiary_id)
+            if b is None or b["space_id"] != ctx.space_id:
+                details.append({"path": f"beneficiary_id:{m.beneficiary_id}", "code": "UNKNOWN_BENEFICIARY"})
+            elif not is_team_role(b["relationship"]):
+                details.append({"path": f"beneficiary_id:{m.beneficiary_id}", "code": "TEAM_BENEFICIARY_NOT_COLLABORATOR"})
+            elif m.destination_id in own_space and L.destination(m.destination_id)["beneficiary_id"] != m.beneficiary_id:
+                details.append({"path": f"destination_id:{m.destination_id}", "code": "DESTINATION_BENEFICIARY_MISMATCH"})
+        team_keys = [(m.beneficiary_id, m.project.casefold()) for m in rules.team]
+        if len(team_keys) != len(set(team_keys)):
+            details.append({"path": "team", "code": "DUPLICATE_KEY"})
         for o in rules.obligations:
             if o.destination_id in own_space and L.destination(o.destination_id)["kind"] != "biller":
                 details.append({"path": f"destination_id:{o.destination_id}", "code": "OBLIGATION_DESTINATION_KIND"})

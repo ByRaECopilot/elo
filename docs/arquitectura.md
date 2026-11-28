@@ -160,8 +160,10 @@ En palabras:
    corte se registra como `paused` y no mueve nada. Lo cobrado queda para el siguiente.
 3. **Base del reparto.** Son los cobros que ningún corte repartió todavía y que ocurrieron hasta el
    instante del corte. Lo ahorrado, el colchón y lo libre de cortes anteriores nunca vuelven a entrar.
-4. **Plan.** El planificador recorre los cubos en el orden firmado (por defecto pagos propios, apoyo,
-   reserva y ahorro). Si el dinero no alcanza, la opción segura recorta el apoyo en la misma proporción para
+4. **Plan.** El planificador recorre los cubos en el orden firmado (por defecto pagos propios, tu equipo,
+   apoyo, reserva y ahorro). «Tu equipo» paga a cada colaborador cuyo proyecto aparece en un cobro del corte
+   (`cuts.team_due_at`); es una intención de apoyo con propósito «proyecto», completa (no se recorta), y no
+   gasta el tope mensual del apoyo familiar. Si el dinero no alcanza, la opción segura recorta el apoyo en la misma proporción para
    cada beneficiario.
 5. **Registro atómico.** El corte, la lista de cobros repartidos, el plan y cada intención se escriben en
    una sola transacción. Un fallo antes de ese punto deja el corte como `error` y los cobros intactos; un

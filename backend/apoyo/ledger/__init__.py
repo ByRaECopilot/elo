@@ -12,7 +12,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from apoyo.domain.sqlite_lock import LockedConnection
-from apoyo.domain import MandateRules, business_month, debit_for_pay, iso, month_bounds_utc, parse_iso
+from apoyo.domain import MandateRules, business_month, debit_for_pay, is_team_role, iso, month_bounds_utc, parse_iso
 from apoyo.domain.types import (
     COUNTING_STATUSES,
     ApprovalView,
@@ -157,6 +157,17 @@ class Ledger:
 
     def beneficiary(self, bid: str) -> sqlite3.Row | None:
         return self._one("SELECT * FROM beneficiaries WHERE id=?", bid)
+
+    def team_beneficiary_ids(self, space_id: str) -> frozenset[str]:
+        """Los destinatarios con rol «equipo» (colaboradores): sus pagos no gastan el tope del apoyo familiar."""
+        return frozenset(b["id"] for b in self.beneficiaries(space_id) if is_team_role(b["relationship"]))
+
+    def is_team_intent(self, row, team_ids: frozenset[str] | None = None) -> bool:
+        """¿Esta intención (fila) paga a un colaborador? Siempre es de tipo apoyo; lo decide su destinatario."""
+        if row["kind"] != "support_transfer" or not row["beneficiary_id"]:
+            return False
+        ids = self.team_beneficiary_ids(row["space_id"]) if team_ids is None else team_ids
+        return row["beneficiary_id"] in ids
 
     def add_destination(self, *, space_id: str, kind: str, address: str, label: str, provenance: str,
                         beneficiary_id: str | None, now: datetime, created_session_id: str | None = None,
@@ -549,7 +560,7 @@ class Ledger:
         r = self.intent(intent_id)
         return IntentView(r["id"], r["space_id"], r["kind"], r["obligation_key"], self.destination_view(r["destination_id"]),
                           r["amount_minor"], r["currency"], r["pay_amount_minor"], r["pay_currency"],
-                          r["fx_rate"], r["fx_source"], r["obligation_month"])
+                          r["fx_rate"], r["fx_source"], r["obligation_month"], self.is_team_intent(r))
 
     def approval_view(self, intent_id: str) -> ApprovalView | None:
         a = self.approval_for_intent(intent_id)
@@ -569,11 +580,13 @@ class Ledger:
         """Estado para planificar. reserva actual = clamp(saldo − cobros sin repartir − reservado, 0, objetivo)."""
         rows = [r for r in self.intents_with_status(space_id, now) if r["status"] in COUNTING_STATUSES]
         month_rows = [r for r in rows if r["business_month"] == month]
+        team_ids = self.team_beneficiary_ids(space_id)
+        family = [r for r in month_rows if r["kind"] == "support_transfer" and not self.is_team_intent(r, team_ids)]
         by_ben: dict[str, int] = {}
-        for r in month_rows:
-            if r["kind"] == "support_transfer" and r["beneficiary_id"]:
+        for r in family:
+            if r["beneficiary_id"]:
                 by_ben[r["beneficiary_id"]] = by_ben.get(r["beneficiary_id"], 0) + r["amount_minor"]
-        third = sum(r["amount_minor"] for r in month_rows if r["kind"] == "support_transfer")
+        third = sum(r["amount_minor"] for r in family)
         reserved = sum(r["amount_minor"] for r in rows if r["status"] != "executed")
         before = (balance if balance is not None else 0) - unplanned_income_total
         buffer_current = max(0, min(before - reserved, mandate.buffer_target_minor))
@@ -596,7 +609,9 @@ class Ledger:
                 if r["status"] in COUNTING_STATUSES and r["id"] != exclude_intent_id]
         month_rows = [r for r in rows if r["business_month"] == month]
         reserved = sum(r["amount_minor"] for r in rows if r["status"] != "executed")
-        third = sum(r["amount_minor"] for r in month_rows if r["kind"] == "support_transfer")
+        team_ids = self.team_beneficiary_ids(space_id)
+        third = sum(r["amount_minor"] for r in month_rows
+                    if r["kind"] == "support_transfer" and not self.is_team_intent(r, team_ids))
         covered = frozenset((r["obligation_key"], r["obligation_month"]) for r in rows if r["kind"] == "own_payment")
         pending = 0
         for ob in mandate.obligations:

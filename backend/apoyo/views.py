@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 
 from apoyo.api.presenter import Presenter, mask_address
 from apoyo.demo import persona_info
-from apoyo.domain import Money, business_month
+from apoyo.domain import Money, business_month, is_team_role
 from apoyo.explain import period_text, rules_plain
 from apoyo.telegram.views import (
     ApprovalNotice,
@@ -98,7 +98,7 @@ class AppViews:
         return VerificationPrompt(
             beneficiary_id=ben["id"], beneficiary_name=ben["display_name"], owner_name=self.owner_name(space_id),
             label=dest["label"], masked_address=mask_address(dest["address_normalized"]),
-            attempts_left=self._attempts_left(destination_id))
+            attempts_left=self._attempts_left(destination_id), team=is_team_role(ben["relationship"]))
 
     def verification_outcome(self, space_id: str, destination_id: str) -> VerificationOutcome | None:
         dest, ben = self._destination(space_id, destination_id)
@@ -107,7 +107,7 @@ class AppViews:
         status = self.c.verification.status(destination_id, self.c.clock()).status
         if status not in ("verified", "held"):
             return None
-        return VerificationOutcome(status, ben["display_name"], dest["label"])
+        return VerificationOutcome(status, ben["display_name"], dest["label"], is_team_role(ben["relationship"]))
 
     def _attempts_left(self, destination_id: str) -> int:
         """Intentos que le quedan a la ronda vigente: lo dice el servicio de verificación."""

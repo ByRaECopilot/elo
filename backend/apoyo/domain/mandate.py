@@ -8,8 +8,8 @@ from typing import Annotated, Literal, Union
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 Minor = Annotated[StrictInt, Field(gt=0)]
-Bucket = Literal["obligations", "support", "buffer", "savings"]
-BUCKETS: tuple[str, ...] = ("obligations", "support", "buffer", "savings")
+Bucket = Literal["obligations", "team", "support", "buffer", "savings"]
+BUCKETS: tuple[str, ...] = ("obligations", "team", "support", "buffer", "savings")
 
 
 class _Strict(BaseModel):
@@ -31,6 +31,17 @@ class SupportRule(_Strict):
     purpose: str
     pay_amount_minor: Minor
     pay_currency: Literal["ARS", "PEN", "USD"]
+
+
+class TeamRule(_Strict):
+    """Pago a un colaborador (rol «equipo») cuando entra el cobro de un proyecto: `project` es el texto que identifica
+    al pagador del cobro (su contraparte o descripción). El pago es un intent de apoyo con propósito «proyecto»."""
+
+    beneficiary_id: str
+    destination_id: str
+    project: Annotated[str, Field(min_length=1, max_length=80)]
+    pay_amount_minor: Minor
+    pay_currency: Literal["USD", "PEN", "ARS"]
 
 
 class SavingsRule(_Strict):
@@ -80,6 +91,7 @@ class MandateRules(_Strict):
     priority_order: list[Bucket]
     obligations: list[ObligationRule]
     support: list[SupportRule]
+    team: list[TeamRule] = []
     support_cap_income_bps: Annotated[StrictInt, Field(ge=0, le=10000)]
     buffer_target_minor: Minor
     savings: SavingsRule
@@ -88,10 +100,21 @@ class MandateRules(_Strict):
     cut_schedule: CutSchedule
     approval_window_minutes: Annotated[StrictInt, Field(ge=5, le=1440)] = 15
 
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_order(cls, data):
+        """Un plan firmado antes de «Tu equipo» trae 4 cubos: «team» entra justo antes de «support» (pagar el trabajo
+        ya hecho va antes que el apoyo voluntario), sin cambiar nada del resto del orden."""
+        order = data.get("priority_order") if isinstance(data, dict) else None
+        if isinstance(order, list) and "team" not in order:
+            at = order.index("support") if "support" in order else len(order)
+            return {**data, "priority_order": [*order[:at], "team", *order[at:]]}
+        return data
+
     @model_validator(mode="after")
     def _permutation(self) -> "MandateRules":
         if sorted(self.priority_order) != sorted(BUCKETS):
-            raise ValueError("priority_order debe ser una permutación de obligations/support/buffer/savings")
+            raise ValueError("priority_order debe ser una permutación de obligations/team/support/buffer/savings")
         return self
 
     def canonical_json(self) -> str:
