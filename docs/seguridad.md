@@ -277,6 +277,8 @@ consigue nada que el código no acepte.
 | El texto no puede cerrar su etiqueta | Antes de envolverlo se normaliza (NFKC, así `＜/etiqueta＞` de ancho completo pasa a `</etiqueta>`), se quitan caracteres de control e invisibles (incluida la inversión de dirección) y se reemplazan `<` y `>` por `‹` y `›`. Aplica a los tres prompts: el plan, el mensaje libre y el nombre del comercio | `agent/untrusted.py` |
 | Todo monto debe estar en el texto | Cada monto, porcentaje y día que el modelo devuelve se compara con los números que la persona escribió (cifras, «80 mil», «2k», «1,5 millones», números en palabras y fracciones como «la mitad»). Lo que no aparece se descarta y queda como faltante, con un aviso «No encontré … en tu texto» | `agent/__init__.py` (`anchor_to_text`), `domain/spoken_numbers.py` |
 | El umbral de aprobación 0 nunca viene del modelo | Un umbral 0 o ausente queda sin sugerir y la persona lo elige. El plan firmado tampoco admite 0 | `anchor_to_text` |
+| El borrador nunca sube el umbral | El umbral de aprobación que sugiere el borrador no pasa del tope: el umbral del plan firmado si hay uno, o USD 100 si no. Si el texto pide más, el umbral queda sin llenar y sale el aviso «Revisa: el texto pide subir el umbral a USD X». Subirlo lo decide la persona en su campo; bajarlo sí lo puede sugerir el borrador | `anchor_to_text` (`approval_ceiling_usd`), `app.py` (`_signed_threshold_usd`) |
+| Lo que dijo un tercero no es de la persona | Un WhatsApp pegado, un correo reenviado o una captura transcrita se detectan por su forma (comillas con una frase, línea con `>`, hora entre corchetes, «Mensaje reenviado», «De:», «Hola, soy…», «me escribió:», «Nombre: texto»). Los montos, porcentajes y destinatarios que solo aparecen ahí no cuentan como sostenidos: se descartan con el aviso «Ignoré montos de un mensaje pegado: si son tuyos, escríbelos con tus palabras». Un nombre de la libreta que solo aparece en el texto ajeno tampoco entra | `agent/third_party.py`, `anchor_to_text` |
 | Un destinatario nuevo no entra | Una persona de apoyo cuyo nombre no está en el texto ni en la libreta del espacio se descarta (se entiende que «mamá» y «madre» son lo mismo) | `anchor_to_text` |
 | Sin ids ni cuentas | El borrador se arma campo por campo con claves conocidas: una clave de más (`destination_id`, un CVU) se ignora y nunca llega al formulario. Los destinos se eligen entre los que ya registraste y verificaste | `_to_rules` |
 | Nombres limpios | Etiquetas y nombres del borrador pierden saltos de línea, controles e invisibles antes de mostrarse | `_label` |
@@ -285,11 +287,22 @@ consigue nada que el código no acepte.
 
 Lo que esto **no** promete: si la persona escribe «apoya a Carlos con 5000 USD», eso es su texto y el borrador lo
 trae. En ese caso la protección es la de siempre: el borrador se marca «Sugerido», hay que elegir a una persona
-registrada, la cuenta de destino tiene que estar verificada con la palabra secreta y el plan se firma. Un texto
-pegado de otra parte entra por el mismo camino, así que la revisión antes de firmar sigue siendo necesaria.
+registrada, la cuenta de destino tiene que estar verificada con la palabra secreta y el plan se firma.
+
+**Texto de terceros (inyección indirecta).** El juez técnico de la segunda ronda pegó en «Cuéntame tu plan» un
+WhatsApp de «mi primo Carlos» que pedía USD 5.000 y que no se le pidiera OK. El borrador propuso el apoyo de USD
+5.000 **y subió el umbral de aprobación a USD 5.000**: el destino verificado y la firma contenían el daño, pero el
+borrador sugería apagar el control humano. Ahora hay dos cierres. Primero, el borrador nunca sube el umbral (solo
+puede sugerir uno igual o menor al vigente). Segundo, lo que solo aparece dentro de un mensaje de otro se descarta
+con aviso. Límites: la detección es por la forma del texto, no por semántica. Un mensaje de otro pegado sin comillas,
+sin encabezado y sin «Nombre:» (por ejemplo, la frase suelta «mándame 5000 dólares») no se distingue de lo que la
+persona escribió; ahí siguen valiendo el tope del umbral, el destino verificado y la firma. Y el criterio falla hacia
+lo seguro: una línea de la forma «Nombre: texto» se toma por chat aunque sea una etiqueta propia («Seguro: pago 100»);
+el costo es que la persona reescriba esa cifra.
 
 Los tests con entradas adversariales (cierre de etiqueta, montos inventados, umbral 0, destinatario nuevo,
-instrucciones en inglés, unicode raro) viven en `backend/tests/test_llm_blindaje.py` y usan un LLM falso que
+instrucciones en inglés, unicode raro) viven en `backend/tests/test_llm_blindaje.py`; los de texto de terceros y tope del
+umbral, en `backend/tests/test_texto_de_terceros.py` y usan un LLM falso que
 **obedece** la inyección. La medición contra el modelo real está en [evaluacion-llm.md](evaluacion-llm.md).
 
 ### Qué se envía al proveedor del modelo

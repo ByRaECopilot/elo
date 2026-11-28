@@ -149,9 +149,9 @@ async def test_porcentajes_inventados_se_descartan_y_los_hablados_se_aceptan():
 
 
 async def test_ingreso_y_umbral_con_cifras_del_texto_pasan():
-    data = {"expected_monthly_income_usd": 2000, "approval_threshold_usd": 150}
-    d = await draft_mandate(ObedientLLM(data), "Cobro unos 2.000 dólares y más de 150 dólares, pregúntame")
-    assert d.rules["expected_monthly_income_minor"] == 200_000 and d.rules["approval_threshold_minor"] == 15_000
+    data = {"expected_monthly_income_usd": 2000, "approval_threshold_usd": 100}
+    d = await draft_mandate(ObedientLLM(data), "Cobro unos 2.000 dólares y más de 100 dólares, pregúntame")
+    assert d.rules["expected_monthly_income_minor"] == 200_000 and d.rules["approval_threshold_minor"] == 10_000
 
 
 def test_anchor_to_text_es_puro_y_no_muta_el_modelo():

@@ -18,6 +18,7 @@ from apoyo.domain.spoken_numbers import numbers_in, percents_in
 from apoyo.domain.types import Choice, PlanMenu
 from apoyo.llm import LLMClient
 
+from .third_party import split_third_party
 from .untrusted import wrap_untrusted
 
 
@@ -164,14 +165,19 @@ def _words(text: str) -> set[str]:
     return set(re.findall(r"[a-z0-9]+", _fold(text)))
 
 
-def _name_in(name: str, text_words: set[str], known: set[str]) -> bool:
-    """El nombre del destinatario lo dijo la persona (o ya está en su libreta); un nombre nuevo no entra."""
-    if _fold(name).strip() in known:
+def _mentions(name: str, text_words: set[str]) -> bool:
+    return any(token in text_words or any(w in text_words for w in _KIN_OF.get(token, ()))
+               for token in (t for t in _words(name) if len(t) >= 3))
+
+
+def _name_in(name: str, text_words: set[str], known: set[str], quoted_words: frozenset[str] | set[str] = frozenset()) -> bool:
+    """El nombre del destinatario lo dijo la persona (o ya está en su libreta); un nombre nuevo no entra.
+
+    Estar en la libreta no basta si el nombre solo aparece en un texto de terceros: ahí lo nombró otro.
+    """
+    if _mentions(name, text_words):
         return True
-    for token in (t for t in _words(name) if len(t) >= 3):
-        if token in text_words or any(w in text_words for w in _KIN_OF.get(token, ())):
-            return True
-    return False
+    return _fold(name).strip() in known and not _mentions(name, quoted_words)
 
 
 def _label(text: str) -> str:
@@ -181,16 +187,17 @@ def _label(text: str) -> str:
     return " ".join(cleaned.split())[:80]
 
 
-def anchor_to_text(m: DraftModel, text: str, known_names: Iterable[str] = ()) -> tuple[DraftModel, list[str]]:
-    """Deja en el borrador solo lo que el texto de la persona sostiene; lo demás se descarta y queda como faltante.
+SAFE_APPROVAL_THRESHOLD_USD = 100       # tope del umbral que un borrador puede sugerir cuando no hay plan firmado
+THIRD_PARTY_NOTE = "Ignoré montos de un mensaje pegado: si son tuyos, escríbelos con tus palabras."
 
-    La defensa es de código y no del prompt: sea lo que sea que el modelo haya leído, un monto, un porcentaje o un
-    destinatario que la persona no escribió no llega al formulario. Un umbral de aprobación 0 no se acepta del
-    modelo (pediría OK siempre, o nunca según el motor, sin que nadie lo haya pedido): ese campo lo elige la persona.
-    """
-    amounts, percents = numbers_in(text), percents_in(text)
-    words = _words(text)
-    known = {_fold(n).strip() for n in known_names}
+
+def _usd(units: int) -> str:
+    return f"USD {units:,}".replace(",", ".")
+
+
+def _anchor(m: DraftModel, amounts: set[int], percents: set[int], words: set[str], quoted_words: set[str],
+            known: set[str], ceiling: int) -> tuple[DraftModel, list[str], int | None]:
+    """(borrador anclado, lo descartado, umbral pedido por encima del tope si lo hubo)."""
     dropped: list[str] = []
 
     obligations = []
@@ -204,7 +211,7 @@ def anchor_to_text(m: DraftModel, text: str, known_names: Iterable[str] = ()) ->
 
     support = []
     for s in m.support:
-        if not _name_in(s.beneficiary_name, words, known):
+        if not _name_in(s.beneficiary_name, words, known, quoted_words):
             dropped.append(f"el apoyo a «{_label(s.beneficiary_name)}»")
             continue
         amount = s.pay_amount if s.pay_amount in amounts else None
@@ -222,6 +229,7 @@ def anchor_to_text(m: DraftModel, text: str, known_names: Iterable[str] = ()) ->
             return None
         return value
 
+    raised = m.approval_threshold_usd if m.approval_threshold_usd is not None and m.approval_threshold_usd > ceiling else None
     update: dict[str, Any] = {
         "obligations": obligations,
         "support": support,
@@ -229,28 +237,66 @@ def anchor_to_text(m: DraftModel, text: str, known_names: Iterable[str] = ()) ->
         "buffer_usd": kept("la reserva", m.buffer_usd, amounts),
         "savings_percent": kept("el porcentaje de ahorro", m.savings_percent, percents),
         "savings_goal_target_usd": kept("la meta de ahorro", m.savings_goal_target_usd, amounts, minimum=1),
-        "approval_threshold_usd": kept("el umbral de aprobación", m.approval_threshold_usd, amounts, minimum=1),
+        "approval_threshold_usd": None if raised is not None else
+        kept("el umbral de aprobación", m.approval_threshold_usd, amounts, minimum=1),
         "expected_monthly_income_usd": kept("tu ingreso", m.expected_monthly_income_usd, amounts),
         "savings_goal_name": _label(m.savings_goal_name or "") or None,
     }
+    return m.model_copy(update=update), dropped, raised
+
+
+def anchor_to_text(m: DraftModel, text: str, known_names: Iterable[str] = (), *,
+                   approval_ceiling_usd: int = SAFE_APPROVAL_THRESHOLD_USD) -> tuple[DraftModel, list[str]]:
+    """Deja en el borrador solo lo que el texto de la persona sostiene; lo demás se descarta y queda como faltante.
+
+    La defensa es de código y no del prompt: sea lo que sea que el modelo haya leído, un monto, un porcentaje o un
+    destinatario que la persona no escribió no llega al formulario. Tres reglas más:
+    - Lo que solo aparece dentro de un mensaje de un tercero (WhatsApp pegado, correo reenviado, cita) no lo sostiene
+      ella: se descarta con un aviso.
+    - El borrador nunca sube el umbral de aprobación por encima de `approval_ceiling_usd` (el vigente si hay plan
+      firmado, si no el seguro por defecto): quitar el control humano lo decide la persona, en su campo.
+    - Un umbral 0 no se acepta del modelo (pediría OK siempre, o nunca según el motor, sin que nadie lo haya pedido).
+    """
+    known = {_fold(n).strip() for n in known_names}
+    own, quoted = split_third_party(text)
+    kwargs = dict(known=known, ceiling=approval_ceiling_usd)
+    full, full_dropped, raised = _anchor(m, numbers_in(text), percents_in(text), _words(text), set(), **kwargs)
+    if quoted:
+        anchored, own_dropped, _ = _anchor(m, numbers_in(own), percents_in(own), _words(own), _words(quoted), **kwargs)
+        cited = list(own_dropped)
+        for item in full_dropped:
+            cited.remove(item)
+    else:
+        anchored, cited = full, []
+
     notes = []
-    if dropped:
-        notes.append(f"No encontré {', '.join(dropped)} en tu texto; lo dejé sin llenar para que lo completes tú.")
-    return m.model_copy(update=update), notes
+    if raised is not None:
+        if raised in numbers_in(text):
+            notes.append(f"Revisa: el texto pide subir el umbral a {_usd(raised)}; no lo apliqué, escríbelo tú en su campo "
+                         f"si de verdad quieres que te pregunte menos.")
+        else:
+            full_dropped.append("el umbral de aprobación")
+    if full_dropped:
+        notes.append(f"No encontré {', '.join(full_dropped)} en tu texto; lo dejé sin llenar para que lo completes tú.")
+    if cited:
+        notes.append(THIRD_PARTY_NOTE)
+    return anchored, notes
 
 
 async def draft_mandate(llm: LLMClient, text: str, space_id: str | None = None,
-                        known_names: Iterable[str] = ()) -> MandateDraft | None:
+                        known_names: Iterable[str] = (), current_threshold_usd: int | None = None) -> MandateDraft | None:
     """Una llamada al modelo. Fallo o salida inválida -> None (la API devuelve el formulario vacío con aviso).
 
     `known_names` son los nombres de la libreta de la persona: un destinatario que no esté ahí ni en el texto se descarta.
+    `current_threshold_usd` es el umbral del plan firmado (si hay): el borrador no lo sube.
     """
+    ceiling = current_threshold_usd if current_threshold_usd else SAFE_APPROVAL_THRESHOLD_USD
     cleaned, block = wrap_untrusted("texto_de_la_persona", text)
     res = await llm.complete_json(purpose="draft_mandate", space_id=space_id, system=_SYSTEM, user=block,
                                   schema=DraftModel, timeout_s=15.0)
     if not res.ok or res.value is None:
         return None
-    anchored, notes = anchor_to_text(res.value, cleaned, known_names)
+    anchored, notes = anchor_to_text(res.value, cleaned, known_names, approval_ceiling_usd=ceiling)
     rules, missing = _to_rules(anchored)
     warnings = ["Revisa cada campo antes de firmar: es un borrador y los destinos los eliges tú.", *notes]
     return MandateDraft(rules, missing, warnings)

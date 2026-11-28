@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from dataclasses import replace
 from collections.abc import Callable
@@ -162,7 +163,7 @@ def build_container(settings: Settings, *, clock: Callable[[], datetime] | None 
 
     async def draft(text: str, space_id: str | None):
         names = [b["display_name"] for b in ledger.beneficiaries(space_id)] if space_id else []
-        return await draft_mandate(llm, text, space_id, names)
+        return await draft_mandate(llm, text, space_id, names, _signed_threshold_usd(ledger, space_id))
 
     async def categorize(merchant: str, space_id: str | None):
         return await categorize_expense(llm, merchant, space_id)
@@ -196,6 +197,15 @@ def build_container(settings: Settings, *, clock: Callable[[], datetime] | None 
     views.bind(container)
     jobs = [vault_moves.poll_open] if vault_moves is not None else []     # el sondeo no depende de que alguien mire la web
     return container, Scheduler(pipeline, ledger, settings, clock, expenses, jobs, shortfall, activity)
+
+
+def _signed_threshold_usd(ledger: Ledger, space_id: str | None) -> int | None:
+    """Umbral de aprobación del plan firmado (USD enteros), o None si no hay plan: es el techo de lo que un borrador sugiere."""
+    row = ledger.latest_mandate(space_id) if space_id else None
+    if row is None:
+        return None
+    minor = json.loads(row["rules_json"]).get("approval_threshold_minor")
+    return minor // 100 if isinstance(minor, int) and minor > 0 else None
 
 
 def create_app(settings: Settings | None = None, **overrides) -> FastAPI:
