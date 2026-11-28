@@ -63,10 +63,18 @@ class DisabledLLM:
         return "disabled"
 
 
+# espacio -> (tipo, hash de la IP que lo creó); None si no existe
+SpaceInfo = Callable[[str], tuple[str, str | None] | None]
+
+
 class DeepSeekClient:
+    """Presupuesto diario en memoria con tres topes: por espacio, por IP de creación (solo espacios demo) y global.
+    Una parte del global está reservada a los espacios `owner`: la demo no puede gastarla."""
+
     def __init__(self, settings: Settings, api_key: str, openai_client: Any | None = None,
-                 clock: Callable[[], datetime] | None = None) -> None:
+                 clock: Callable[[], datetime] | None = None, space_info: SpaceInfo | None = None) -> None:
         self.settings = settings
+        self.space_info = space_info      # sin él (pruebas, uso sin registro) todo espacio cuenta como `owner`
         self._clock = clock or (lambda: datetime.now(UTC))
         if openai_client is None:
             from openai import AsyncOpenAI
@@ -78,6 +86,7 @@ class DeepSeekClient:
         self._day = ""
         self._global = 0
         self._per_space: dict[str, int] = defaultdict(int)
+        self._per_ip: dict[str, int] = defaultdict(int)
 
     def status(self) -> Literal["ok", "degraded", "disabled"]:
         return "ok" if self._last in (None, "ok") else "degraded"
@@ -86,14 +95,26 @@ class DeepSeekClient:
         day = self._clock().strftime("%Y-%m-%d")
         if day != self._day:
             self._day, self._global = day, 0
-            self._per_space = defaultdict(int)
-        if self._global >= self.settings.llm_daily_call_cap:
+            self._per_space, self._per_ip = defaultdict(int), defaultdict(int)
+        s = self.settings
+        demo_ip: str | None = None
+        is_demo = False
+        if space_id and self.space_info is not None:
+            info = self.space_info(space_id)
+            is_demo = info is None or info[0] != "owner"        # lo que no es de una cuenta propia cuenta como demo
+            demo_ip = info[1] if info and is_demo else None
+        ceiling = s.llm_daily_call_cap - (s.llm_owner_reserve if is_demo else 0)
+        if self._global >= ceiling:
             return False
-        if space_id and self._per_space[space_id] >= self.settings.llm_space_daily_call_cap:
+        if space_id and self._per_space[space_id] >= s.llm_space_daily_call_cap:
+            return False
+        if demo_ip and self._per_ip[demo_ip] >= s.llm_demo_ip_daily_call_cap:
             return False
         self._global += 1
         if space_id:
             self._per_space[space_id] += 1
+        if demo_ip:
+            self._per_ip[demo_ip] += 1
         return True
 
     async def complete_json(self, *, purpose: LlmPurpose, space_id: str | None, system: str, user: str,

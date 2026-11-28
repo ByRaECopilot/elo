@@ -260,3 +260,27 @@ async def test_vista_de_la_aprobacion_distingue_abierta_y_cerrada(world):
     closed = await views.approval_notice(space, aid)
     assert closed.state == "rejected" and closed.text.startswith("No envié")
     assert await views.approval_notice("otro-espacio", aid) is None
+
+
+# ------------------------------------------------------------------ pentest 2026-11-28 · B-4 (texto libre con la voz del bot)
+@pytest.mark.parametrize("label", [
+    "Gana premio https://evil.example/cobra", "escríbeme a t.me/estafa ya", "llama +51 987 654 321 ahora",
+    "visita www.evil.com", "contacta @estafador_bot", "evil.com/login"])
+async def test_el_aviso_al_familiar_no_lleva_enlaces_usuarios_ni_telefonos_del_label(world, label):
+    c, tg, space, views, notifier = world
+    ids = beneficiary_ids(c, space)
+    await link_chat(c, space, TOMAS_CHAT, role="beneficiary", beneficiary_id=ids["Tomás"])
+    views.prompt = VerificationPrompt(ids["Tomás"], "Tomás", "Lucía", label, "****8899", 3)
+    await notifier.verification_requested(space, "dest-1")
+    text = tg.last_to(TOMAS_CHAT)["text"]
+    for forbidden in ("http", "t.me", "www", "evil", "@", "+51", "987", "login"):
+        assert forbidden not in text.split(": ", 1)[1].split(". Escribe")[0]
+    assert text.startswith("Hola, Tomás. Lucía registró una cuenta para enviarte apoyo: ")
+
+
+async def test_el_label_del_aviso_se_acota_y_nunca_queda_vacio(world):
+    from apoyo.telegram import texts
+
+    assert len(texts.verification_request("Lucía", "Tomás", "palabra " * 30, "****1")) < 200
+    assert "una cuenta ****1" in texts.verification_request("Lucía", "Tomás", "https://evil.example", "****1")
+    assert "Hola, quien recibe." in texts.verification_request("Lucía", "http://evil.example", "x", "****1")

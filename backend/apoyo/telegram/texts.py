@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from typing import Any
 
@@ -113,8 +114,23 @@ def held_for_relative(owner: str) -> str:
     return f"Esa cuenta quedó retenida por demasiados intentos. {owner} se va a comunicar contigo."
 
 
+# Lo que Telegram vuelve enlace o contacto: URL, dominios, @usuarios y números de teléfono.
+_LINKISH = re.compile(r"(?:https?://|www\.)\S+|@\w+|\+?\d[\d\s().-]{4,}\d|\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}(?:/\S*)?",
+                      re.IGNORECASE)
+_PLAIN_MAX = 40
+
+
+def plain_text(text: str, fallback: str, limit: int = _PLAIN_MAX) -> str:
+    """Texto libre de una persona que el bot oficial repite a un tercero: sin enlaces, usuarios ni teléfonos, en una
+    línea y acotado. Así una cuenta registrada con un texto engañoso no usa la voz del bot para hacer phishing."""
+    clean = " ".join(_LINKISH.sub(" ", text).split())[:limit].strip(" .,:;·-")
+    return clean or fallback
+
+
 def verification_request(owner: str, name: str, label: str, masked: str, team: bool = False) -> str:
     what = "pagarte lo del proyecto" if team else "enviarte apoyo"
+    owner, name = plain_text(owner, "Tu contacto"), plain_text(name, "quien recibe")
+    label = plain_text(label, "una cuenta")
     return (f"Hola, {name}. {owner} registró una cuenta para {what}: {label} {masked}. "
             "Escribe la palabra secreta que acordaron por llamada.")
 

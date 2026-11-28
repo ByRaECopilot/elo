@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import logging
 import re
 import secrets
@@ -88,16 +89,22 @@ def _demo_rate_limit(c: Container, ctx: SessionCtx) -> None:
 # ---------------------------------------------------------------- sesión
 @router.post("/session")
 async def create_session(request: Request, response: Response, _o: None = Depends(require_origin)) -> dict:
-    """Siempre crea un espacio nuevo y reemplaza la cookie. Un reinicio con sesión válida no cuenta contra el límite."""
+    """Siempre crea un espacio nuevo y reemplaza la cookie. Todo alta cuenta contra un tope por IP: la anónima contra el
+    de altas y el reinicio con sesión válida contra el suyo; además el reinicio revoca la sesión anterior."""
     c = container_of(request)
     ip = request.client.host if request.client else "unknown"
     ip_hash = sha256(ip + c.settings.session_salt)
-    if optional_session(request) is None:
+    previous = optional_session(request)
+    if previous is None:
         c.limiter.hit(f"session:{ip_hash}", c.settings.session_rate_per_hour, 3600)
+    else:
+        c.limiter.hit(f"reset:{ip_hash}", c.settings.reset_rate_per_hour, 3600)
     now = c.clock()
     space_id = c.ledger.create_space(kind="demo", provider="simulated", persona_key="demo_default",
                                      timezone="America/Lima", ip_hash=ip_hash, now=now)
     await c.seed_space(space_id)
+    if previous is not None:
+        c.revocations.revoke(sha256(previous.token), now)
     return {"space_id": space_id, "csrf_token": open_session(c, response, space_id), "kind": "demo"}
 
 
@@ -158,17 +165,34 @@ async def summary(request: Request, month: str | None = None, ctx: SessionCtx = 
     return await Presenter(c).summary(ctx.space_id, month)
 
 
+def _health_detail_allowed(request: Request, c: Container) -> bool:
+    """El detalle del estado es para el operador: con su token (`X-Health-Token`), o en una llamada directa desde el
+    propio equipo. Una petición que pasó por el proxy trae `X-Forwarded-For`, así que ni siquiera una que diga venir de
+    127.0.0.1 cuenta como local."""
+    sent = request.headers.get("x-health-token", "")
+    if c.settings.health_token and sent and hmac.compare_digest(sent, c.settings.health_token):
+        return True
+    host = request.client.host if request.client else ""
+    through_proxy = "x-forwarded-for" in request.headers or "forwarded" in request.headers
+    return host in ("127.0.0.1", "::1") and not through_proxy
+
+
 @router.get("/health")
 async def health(request: Request) -> dict:
+    """Público: solo `{"status": "ok" | "degraded"}`. El detalle (modelo, proveedor, Telegram, precios) no se publica."""
     c = container_of(request)
     try:
         c.ledger.conn.execute("SELECT 1").fetchone()
         db = "ok"
     except Exception:
         db = "error"
-    return {"db": db, "price_feed": c.prices.status(c.clock()), "llm": c.llm_status(),
+    telegram = c.telegram_health()
+    status = "ok" if db == "ok" and telegram != "error" else "degraded"
+    if not _health_detail_allowed(request, c):
+        return {"status": status}
+    return {"status": status, "db": db, "price_feed": c.prices.status(c.clock()), "llm": c.llm_status(),
             "llm_model": c.llm_model() if c.llm_model else c.settings.llm_model,
-            "provider": c.reader.provider, "telegram": c.telegram_health()}
+            "provider": c.reader.provider, "telegram": telegram}
 
 
 # ---------------------------------------------------------------- demo
@@ -202,6 +226,20 @@ async def _inject_collection(c: Container, space_id: str, payer: str, amount_min
                                               client_request_id, counterparty=label)
     await c.pipeline.observer.sync(space_id)
     return external, c.ledger.movement_by_external_id(space_id, external)
+
+
+@router.post("/demo/late-collection")
+async def demo_late_collection(request: Request, ctx: SessionCtx = Depends(require_session_csrf)) -> dict:
+    """«Simular cobro atrasado»: el cobro esperado pasa a llegar unos días después del próximo pago. Solo guarda una fecha
+    de cobro esperado; no mueve dinero ni corre ningún corte. 409 si no hay un pago próximo que atrasar."""
+    c = container_of(request)
+    _demo_rate_limit(c, ctx)
+    _require_simulated(c, ctx.space_id)
+    late = await c.shortfall.simulate_late_collection(ctx.space_id) if c.shortfall is not None else None
+    if late is None:
+        raise ApiError(409, "NO_PAYMENT_AHEAD", "No hay un pago próximo al que atrasarle el cobro.")
+    return {"expected_collection": {"label": late.label, "expected_on": late.expected_on.isoformat()},
+            "period": await Presenter(c).period(ctx.space_id)}
 
 
 @router.post("/demo/cut")

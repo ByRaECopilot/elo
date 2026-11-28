@@ -360,3 +360,10 @@ def test_el_plan_se_firma_con_una_cuenta_pendiente_o_reemplazada(api):
             sup["destination_id"] = old["id"]                      # la reemplazada también se acepta
     r = api.post("/mandate", {"base_version": r.json()["version"], "rules": rules, "acknowledged_warnings": []})
     assert r.status_code == 200, r.text
+
+
+# ---------------------------------------------------------------- pentest 2026-11-28 · B-2 (palabras triviales)
+@pytest.mark.parametrize("word", ["1234", "0000", "abcd", "hola"])
+def test_el_alta_rechaza_palabras_secretas_triviales(api, word):
+    r = api.post("/destinations", body(api, secret_word=word))
+    assert (r.status_code, codes(r)) == (422, [("secret_word", "SECRET_TOO_WEAK")])

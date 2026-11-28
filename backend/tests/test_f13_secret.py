@@ -71,10 +71,21 @@ def test_validez_de_la_palabra():
     assert secret_problems("Mandarina", "Tomás") == []
     assert secret_problems("abc", "Tomás") == ["SECRET_TOO_WEAK"]
     assert secret_problems("  a   b ", "Tomás") == ["SECRET_TOO_WEAK"]         # normalizada «a b»: 3
-    assert secret_problems("ab c", "Tomás") == []
+    assert secret_problems("ab xy", "Tomás") == []
     assert secret_problems("TOMÁS", "Tomás") == ["SECRET_TOO_WEAK"]              # igual al nombre normalizado
-    assert secret_problems("x" * 64, "Tomás") == []
-    assert secret_problems("x" * 65, "Tomás") == ["SECRET_TOO_WEAK"]
+    assert secret_problems("xy" * 32, "Tomás") == []
+    assert secret_problems("xy" * 32 + "z", "Tomás") == ["SECRET_TOO_WEAK"]
+
+
+@pytest.mark.parametrize("word", ["1234", "0000", "abcd", "123456", "ab12", "a1b2", "aaaa", "AAAA aaaa", "hola", "Hola",
+                                  "qwerty", "password", "Contraseña", "1 2 3 4 5", "abc 123"])
+def test_las_palabras_triviales_no_valen(word):
+    assert secret_problems(word, "Tomás") == ["SECRET_TOO_WEAK"]
+
+
+@pytest.mark.parametrize("word", ["Mandarina", "naranja dulce", "cuyo", "ñandú 42", "Perro Azul 42"])
+def test_las_palabras_normales_valen(word):
+    assert secret_problems(word, "Tomás") == []
 
 
 async def test_el_scrypt_corre_fuera_del_event_loop():

@@ -3,7 +3,7 @@
 Elo toca dinero y habla con un modelo de lenguaje, así que el diseño parte de dos premisas: **el modelo no
 es de fiar para decidir plata** y **todo lo que no se pueda comprobar falla cerrado**. Este documento
 describe qué protegemos, de quién y con qué controles. Cada control que dice «lo comprueba un test» está
-cubierto en `backend/tests`.
+cubierto en `backend/tests`. El resultado de la prueba de seguridad ofensiva está en [pentest.md](pentest.md).
 
 ## Qué protegemos
 
@@ -119,7 +119,12 @@ Los pagos propios y el ahorro, dentro del plan, no pasan por el umbral de aproba
   encabezado `X-CSRF-Token`. Además, todo `POST` verifica que el `Origin` esté permitido.
 - Un recurso de otro espacio responde 404, nunca 403.
 - Cabeceras: Caddy agrega `nosniff`, `Referrer-Policy`, `X-Frame-Options: DENY` y HSTS (solo sobre HTTPS);
-  la aplicación suma `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'`.
+  la aplicación suma `Content-Security-Policy: default-src 'self'; frame-ancestors 'none'` a las respuestas JSON y
+  Caddy pone una CSP propia al HTML (scripts propios y el de Firebase para el acceso con popup, estilos y
+  fuentes de Google Fonts, `connect` a la API y a Firebase Auth, sin `object` ni marcos ajenos). Ninguna capa
+  anuncia su versión (`Server`).
+- Cerrar sesión, o abrir una nueva con `POST /session`, **revoca la anterior en el servidor**: las revocaciones
+  viven en `session_revocations.sqlite`, aparte del registro, y sobreviven a un reinicio.
 - Los cuerpos están acotados a 16 KB, tanto en la aplicación como en Caddy.
 
 ## Cuentas con Firebase
@@ -151,7 +156,8 @@ Vale igual para un colaborador de «Tu equipo»: su destino es un belo (usuario 
    familiar del chat.
 4. **Se normaliza antes de comparar:** NFKD, sin marcas diacríticas, `casefold` y espacios colapsados. Así un
    acento o una mayúscula dicha por teléfono no cuenta como error. Es válida con 4 a 64 caracteres
-   normalizados y distinta del nombre del beneficiario.
+   normalizados, al menos 4 de ellos letras, distinta del nombre del beneficiario y fuera de una lista corta de
+   palabras triviales (solo dígitos, un carácter repetido, «abcd», «hola»…).
 5. **Tres fallos en 24 horas retienen la cuenta** (`held`). La retención es pegajosa: solo sale con una
    ronda nueva que abras tú o reemplazando la cuenta.
 6. **El texto de una ronda pendiente nunca llega al modelo.** Si el chat tiene una verificación abierta, el
@@ -296,7 +302,16 @@ Los límites están en [api.md](api.md#límites-de-frecuencia). Además:
 
 - Las rutas `/demo/*` solo existen con el proveedor simulado; con otro responden 404.
 - `POST /demo/collection` y `POST /demo/beneficiary-reply` no aceptan texto libre salvo la palabra a probar.
-- El scheduler recorre siempre las cuentas propias y solo las demos con actividad en las últimas 12 horas.
+- Reiniciar la demo con una cookie válida cuenta en su propio cupo por IP (20 por hora), aparte del de altas
+  anónimas: reusar la cookie no evita el límite.
+- El scheduler recorre siempre las cuentas propias y solo las demos **en uso**: con una petición con su sesión
+  en los últimos 45 minutos, intenciones recientes o un corte de demo pendiente. Crear un espacio no basta.
+- El presupuesto diario del modelo tiene tope por espacio (40), por IP de creación para los espacios demo (30) y
+  global (2000); 500 de esas 2000 llamadas están reservadas a las cuentas propias, que la demo no puede gastar.
+- `/api/v1/health` público solo dice `ok` o `degraded`; el detalle pide el token de operador (`HEALTH_TOKEN`) o
+  una llamada directa desde el equipo.
+- Los montos del plan tienen tope (10.000.000.000 de unidades menores), los textos 80 caracteres y las listas
+  20 reglas. El bot no repite enlaces, usuarios ni teléfonos que alguien escribió en un texto libre.
 - La IP nunca se guarda: solo un hash con la sal de sesión. En producción esa sal es obligatoria y propia;
   con la sal por defecto, la IP se podría recuperar por fuerza bruta, así que el backend se niega a arrancar.
 
@@ -325,7 +340,6 @@ Son decisiones conscientes, no omisiones:
   reemplazarlos.
 - No hay cifrado en reposo del SQLite. Los datos de la demo son simulados; antes de operar con dinero real,
   esto hay que revisarlo.
-- El cierre de sesión solo borra la cookie; una cookie copiada vale hasta que caduca (12 horas).
 - El umbral de aprobación es **por movimiento**. Con cortes frecuentes, un apoyo ya firmado puede salir en
   varias partes bajo el umbral; el monto, el beneficiario y la cuenta verificada siguen siendo los firmados.
 - La escritura en belo (fase 2) no se probó contra belo real. Con el flag apagado, que es el valor por

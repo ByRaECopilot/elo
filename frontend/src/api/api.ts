@@ -57,6 +57,8 @@ export interface Api {
   getExpenses(month?: string): Promise<ExpensesView>;
   /** Corrige la categoría y/o el detalle de un pago de belo. Lo que no se manda no se toca; `note: null` lo quita. */
   labelExpense(id: string, body: { category?: ExpenseCategory; note?: string | null }): Promise<ExpenseView>;
+  /** Solo proveedor simulado: el cobro esperado pasa a llegar unos días DESPUÉS del próximo pago (409 si no hay pago próximo). */
+  demoLateCollection(): Promise<{ expected_collection: { label: string; expected_on: string }; period: PeriodView }>;
   /** Solo proveedor simulado: una compra nueva con la tarjeta en la actividad de la cuenta (necesita saldo). */
   demoCardPurchase(): Promise<{ expenses: ExpenseView[] }>;
   /**

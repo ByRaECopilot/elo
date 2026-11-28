@@ -16,6 +16,7 @@ from typing import Any, Literal, Protocol
 from fastapi import Request, Response
 
 from apoyo.auth import IdentityVerifier
+from apoyo.auth.revocations import SessionRevocations
 from apoyo.belo import BeloReader, DemoControls, RealBelo
 from apoyo.belo.mcp_link import BeloLink
 from apoyo.config import Settings
@@ -33,6 +34,8 @@ from apoyo.expenses import ExpenseService
 from apoyo.guardian import Guardian
 from apoyo.ledger import Ledger, sha256
 from apoyo.pipeline import Pipeline
+from apoyo.scheduler.activity import SessionActivity
+from apoyo.shortfall import ShortfallService
 from apoyo.prices import PriceFeed
 from apoyo.vault_contract import VaultMovesPort
 from apoyo.verification import VerificationService
@@ -104,7 +107,10 @@ class Container:
     vault_moves: VaultMovesPort | None = None       # None = mover dinero real apagado (VAULT_MOVES_ENABLED)
     belo_link: BeloLink | None = None               # None = conexión con belo apagada (sin BELO_TOKEN_KEY)
     real: RealBelo | None = None                    # datos reales de belo (solo con el vínculo configurado)
+    shortfall: ShortfallService | None = None       # aviso de faltante antes de un pago (None = sin avisos)
     auth_lock: asyncio.Lock = field(default_factory=asyncio.Lock)   # alta de espacios propios, de a uno
+    activity: SessionActivity = field(default_factory=SessionActivity)   # qué espacios demo se usan (alimenta al scheduler)
+    revocations: SessionRevocations = field(default_factory=SessionRevocations)   # sesiones cerradas o reemplazadas
 
     @property
     def cookie_name(self) -> str:
@@ -160,8 +166,9 @@ def optional_session(request: Request) -> SessionCtx | None:
     if not token:
         return None
     row = c.ledger.get_session(sha256(token))
-    if row is None or c.clock() > parse_iso(row["expires_at"]):
+    if row is None or c.clock() > parse_iso(row["expires_at"]) or c.revocations.is_revoked(row["id"]):
         return None
+    c.activity.touch(row["space_id"], c.clock())
     return SessionCtx(row["space_id"], row["id"], token)
 
 

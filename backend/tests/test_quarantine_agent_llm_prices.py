@@ -260,3 +260,44 @@ def test_el_registro_guarda_cotizaciones_sin_float(tmp_path):
 
     L.insert_quote(QuoteRecord("q", "USDT/ARS", "1728.9999999999999998", "1749.9999999999999998", None, "ok", None, NOW))
     assert L.latest_ok_quote("USDT/ARS").bid == "1728.9999999999999998"
+
+
+# ---------------------------------------------------------------- pentest 2026-11-28 · M-2 (presupuesto global agotable)
+def _kinds(table):
+    """`space_info` falso: id de espacio -> (tipo, hash de la IP que lo creó)."""
+    return lambda space_id: table.get(space_id)
+
+
+async def test_el_cupo_diario_por_ip_corta_a_los_espacios_demo_de_una_misma_ip_pero_no_a_otra():
+    s = replace(Settings(), llm_demo_ip_daily_call_cap=3, llm_space_daily_call_cap=40)
+    table = {f"d{i}": ("demo", "ip-atacante") for i in range(5)} | {"otra": ("demo", "ip-jurado")}
+    client = DeepSeekClient(s, "k", FakeOpenAI(lambda kw: '{"option_key":"a"}'), space_info=_kinds(table))
+    got = [(await _call(client, space=f"d{i}")).outcome for i in range(5)]        # cada espacio con su propio cupo
+    assert got == ["ok", "ok", "ok", "budget_exceeded", "budget_exceeded"]
+    assert (await _call(client, space="otra")).outcome == "ok"
+
+
+async def test_la_demo_no_puede_consumir_la_reserva_del_cupo_global_de_los_owner():
+    s = replace(Settings(), llm_daily_call_cap=10, llm_owner_reserve=4, llm_demo_ip_daily_call_cap=1000,
+                llm_space_daily_call_cap=1000)
+    table = {f"d{i}": ("demo", f"ip{i}") for i in range(20)} | {"o1": ("owner", None)}
+    client = DeepSeekClient(s, "k", FakeOpenAI(lambda kw: '{"option_key":"a"}'), space_info=_kinds(table))
+    demo = [(await _call(client, space=f"d{i}")).outcome for i in range(10)]
+    assert demo == ["ok"] * 6 + ["budget_exceeded"] * 4                              # 10 - 4 reservados
+    assert [(await _call(client, space="o1")).outcome for _ in range(5)] == ["ok"] * 4 + ["budget_exceeded"]
+
+
+async def test_un_espacio_desconocido_cuenta_como_demo():
+    s = replace(Settings(), llm_daily_call_cap=2, llm_owner_reserve=2)
+    client = DeepSeekClient(s, "k", FakeOpenAI(lambda kw: '{"option_key":"a"}'), space_info=_kinds({}))
+    assert (await _call(client, space="fantasma")).outcome == "budget_exceeded"
+
+
+async def test_la_composicion_conecta_el_presupuesto_con_el_tipo_y_la_ip_del_espacio(settings, clock, prices):
+    from .helpers import make, new_space
+
+    client = DeepSeekClient(settings, "k", FakeOpenAI(lambda kw: '{"option_key":"a"}'))
+    c = make(settings, clock, prices, llm=client)
+    demo, owner = await new_space(c), await new_space(c, kind="owner")
+    assert client.space_info(owner) == ("owner", None)
+    assert client.space_info(demo)[0] == "demo" and client.space_info("no-existe") is None

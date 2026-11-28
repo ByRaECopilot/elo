@@ -2,7 +2,7 @@
 
 Duerme hasta el primero de `scheduler_interval_seconds` o la solicitud de corte de demo más próxima, y se despierta
 antes con `wake()`: así un «Simular corte en N» corre ≤ 1 s después de su hora. En cada vuelta recorre los espacios
-`owner` y los demo con actividad reciente; por espacio sincroniza cobros, barre aprobaciones caducadas y corre el
+`owner` y los demo en uso (una petición con su sesión o un corte de demo pendiente); por espacio sincroniza cobros, barre aprobaciones caducadas y corre el
 corte de demo o del plan que toque. Todo corte pasa por `pipeline.run_cut` (idempotente por instante).
 """
 
@@ -19,22 +19,28 @@ from apoyo.domain import MandateRules, parse_iso
 from apoyo.expenses import ExpenseService
 from apoyo.ledger import Ledger
 from apoyo.pipeline import Pipeline
+from apoyo.shortfall import ShortfallService
+
+from .activity import SessionActivity
 
 log = logging.getLogger("apoyo.scheduler")
 
-DEMO_ACTIVITY_WINDOW = timedelta(hours=12)
+DEMO_ACTIVITY_WINDOW = timedelta(minutes=45)     # un espacio demo sin uso en este lapso sale del recorrido
 _MIN_RETRY_SECONDS = 1.0     # tras un tick fallido no se reintenta en bucle apretado
 
 
 class Scheduler:
     def __init__(self, pipeline: Pipeline, ledger: Ledger, settings: Settings, clock: Callable[[], datetime],
                  expenses: ExpenseService | None = None,
-                 jobs: list[Callable[[], Awaitable[object]]] | None = None) -> None:
+                 jobs: list[Callable[[], Awaitable[object]]] | None = None,
+                 shortfall: ShortfallService | None = None, activity: SessionActivity | None = None) -> None:
         self.pipeline = pipeline
         self.ledger = ledger
         self.settings = settings
         self._clock = clock
         self._expenses = expenses
+        self._shortfall = shortfall
+        self._activity = activity or SessionActivity()
         self._jobs = list(jobs or [])        # trabajos periódicos que la composición inyecta (p. ej. sondear movimientos abiertos)
         self._task: asyncio.Task | None = None
         self._wake = asyncio.Event()
@@ -47,7 +53,8 @@ class Scheduler:
     # ------------------------------------------------------------------ una vuelta
     async def tick(self) -> int:
         """Recorre los espacios y corre lo que toque. Devuelve cuántos espacios revisó."""
-        spaces = self.ledger.active_space_ids(self._clock() - DEMO_ACTIVITY_WINDOW)
+        since = self._clock() - DEMO_ACTIVITY_WINDOW
+        spaces = list(dict.fromkeys(self.ledger.active_space_ids(since) + self._activity.recent(since)))
         # Primero los cortes de demo vencidos de TODOS los espacios: el «Simular corte en N» de una persona no espera
         # a que otro espacio termine de categorizar gastos con el modelo (hasta 8 s por gasto, en serie).
         for space_id in spaces:
@@ -73,12 +80,28 @@ class Scheduler:
             await self.pipeline.run_cut(space_id, parse_iso(request["scheduled_for"]), "demo", request["id"])
 
     async def _tick_space(self, space_id: str) -> None:
-        L, pipeline = self.ledger, self.pipeline
+        pipeline = self.pipeline
         await pipeline.observer.sync(space_id)                       # lo cobrado se ve sin esperar el corte
         if self._expenses is not None:
             await self._expenses.ingest(space_id)                    # y lo pagado con belo, ya categorizado
         await pipeline.guardian.sweep_expired(space_id)
         await self._run_due_demo_cut(space_id)                       # un corte de demo que venció mientras tanto
+        try:
+            await self._run_schedule_cut(space_id)
+        finally:
+            await self._warn_shortfall(space_id)                     # con o sin corte, el aviso no depende de él
+
+    async def _warn_shortfall(self, space_id: str) -> None:
+        """Avisa por Telegram de lo que no alcanzará a cubrirse; un fallo aquí no frena nada más."""
+        if self._shortfall is None:
+            return
+        try:
+            await self._shortfall.notify_due(space_id)
+        except Exception as exc:
+            log.exception("scheduler_shortfall_failed type=%s", type(exc).__name__)
+
+    async def _run_schedule_cut(self, space_id: str) -> None:
+        L, pipeline = self.ledger, self.pipeline
         now = self._clock()
 
         mandate_row = L.latest_mandate(space_id)                     # corte del plan
@@ -97,7 +120,8 @@ class Scheduler:
     # ------------------------------------------------------------------ bucle
     def _timeout(self) -> float:
         timeout = float(self.settings.scheduler_interval_seconds)
-        pending = self.ledger.pending_demo_requests()
+        since = self._clock() - DEMO_ACTIVITY_WINDOW        # una solicitud más vieja ya no la recorre nadie: no despierta al bucle
+        pending = [r for r in self.ledger.pending_demo_requests() if parse_iso(r["scheduled_for"]) >= since]
         if pending:
             until = (parse_iso(pending[0]["scheduled_for"]) - self._clock()).total_seconds()
             timeout = min(timeout, max(0.0, until))

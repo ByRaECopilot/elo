@@ -10,6 +10,9 @@ import { EditSheet, type Field } from "./EditSheet";
 export type RegisterKind = "biller" | "person" | "collaborator";
 
 const required = (msg: string) => (v: string) => (v.trim() ? null : msg);
+// El servidor exige al menos 4 letras y descarta las triviales («1234», «abcd»); aquí se avisa lo primero sin viajar.
+const secretWord = (v: string) =>
+  (v.match(/\p{L}/gu) ?? []).length >= 4 ? null : "Elige una palabra de al menos 4 letras (no solo números).";
 const KINDS: { value: DestinationKind; label: string }[] = [
   { value: "bank_account", label: "Cuenta bancaria" },
   { value: "phone", label: "Celular" },
@@ -41,7 +44,7 @@ const PERSON_FIELDS: Field[] = [
     name: "secret_word",
     label: "Palabra secreta (díctasela por llamada, no por mensaje)",
     kind: "text",
-    validate: (v) => (v.trim().length >= 4 ? null : "Elige una palabra de al menos 4 letras."),
+    validate: secretWord,
   },
 ];
 
@@ -52,7 +55,7 @@ const COLLABORATOR_FIELDS: Field[] = [
     name: "secret_word",
     label: "Palabra secreta (díctasela por llamada, no por mensaje)",
     kind: "text",
-    validate: (v) => (v.trim().length >= 4 ? null : "Elige una palabra de al menos 4 letras."),
+    validate: secretWord,
   },
 ];
 

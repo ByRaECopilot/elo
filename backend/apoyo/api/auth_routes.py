@@ -69,7 +69,10 @@ async def login(request: Request, response: Response, body: LoginBody, _o: None 
 
 @router.post("/session/logout")
 async def logout(request: Request, response: Response, _o: None = Depends(require_origin)) -> dict:
-    """Quita la cookie de este navegador. Las sesiones del registro son append-only: caducan solas."""
+    """Revoca la sesión en el servidor (la cookie guardada deja de valer) y quita la cookie de este navegador."""
     c = container_of(request)
+    token = request.cookies.get(c.cookie_name)
+    if token:
+        c.revocations.revoke(sha256(token), c.clock())
     response.delete_cookie(c.cookie_name, path="/", secure=c.settings.cookie_secure, httponly=True, samesite="strict")
     return {"ok": True}

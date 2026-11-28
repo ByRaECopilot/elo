@@ -25,8 +25,11 @@ HEADER = {"X-Telegram-Bot-Api-Secret-Token": SECRET}
 TOKEN = "123456:FAKE-TOKEN-VALUE"
 
 
+OPERATOR = {"X-Health-Token": "token-de-operador"}
+
+
 def tg_settings(settings, mode="webhook", **kw) -> Settings:
-    return replace(settings, telegram_mode=mode, telegram_bot_token=TOKEN, telegram_bot_username="belo_bot",
+    return replace(settings, health_token=OPERATOR["X-Health-Token"], telegram_mode=mode, telegram_bot_token=TOKEN, telegram_bot_username="belo_bot",
                    telegram_webhook_secret=SECRET, public_base_url="https://apoyo.example", **kw)
 
 
@@ -214,7 +217,8 @@ def test_sin_usuario_del_bot_no_hay_link_que_emitir(settings, clock, prices, tg)
 def test_mandate_y_health_exponen_el_borrador_el_modelo_y_el_estado_del_bot(invited):
     api, c = invited
     assert api.get("/mandate").json()["latest_draft"] is None
-    health = api.client.get("/api/v1/health").json()
+    assert api.client.get("/api/v1/health").json() == {"status": "ok"}
+    health = api.client.get("/api/v1/health", headers=OPERATOR).json()
     assert health["llm_model"] == "deepseek-chat" and health["telegram"] in ("ok", "error")
 
 
@@ -464,6 +468,35 @@ async def test_el_cliente_registra_el_modelo_que_respondio(settings, caplog):
 def test_health_muestra_el_modelo_que_respondio(settings, clock, prices):
     llm = fk.FakeLLM()
     llm.served_model = "deepseek-flash"
-    app = create_app(settings, clock=clock, prices=prices, llm=llm)
+    app = create_app(replace(settings, health_token=OPERATOR["X-Health-Token"]), clock=clock, prices=prices, llm=llm)
     with TestClient(app, base_url=ORIGIN) as client:
-        assert client.get("/api/v1/health").json()["llm_model"] == "deepseek-flash"
+        assert client.get("/api/v1/health", headers=OPERATOR).json()["llm_model"] == "deepseek-flash"
+
+
+# ------------------------------------------------------------------ pentest 2026-11-28 · B-4 (tope de invitaciones)
+def test_un_espacio_demo_tiene_un_tope_de_invitaciones_de_telegram(settings, clock, prices, tg):
+    app = create_app(replace(tg_settings(settings, mode="polling"), telegram_invites_per_demo_space=3),
+                     clock=clock, prices=prices, llm=fk.FakeLLM(), telegram_api=tg)
+    with TestClient(app, base_url=ORIGIN) as client:
+        api = Api(client)
+        api.login()
+        assert [api.post("/telegram/owner-invite").status_code for _ in range(3)] == [200, 200, 200]
+        r = api.post("/telegram/owner-invite")
+        assert r.status_code == 429 and r.json()["error"]["code"] == "INVITE_LIMIT"
+        other = Api(client)
+        other.login()                                                   # otro espacio: su propio tope
+        assert other.post("/telegram/owner-invite").status_code == 200
+
+
+def test_con_el_tope_agotado_registrar_una_cuenta_sigue_pero_sin_link(settings, clock, prices, tg):
+    app = create_app(replace(tg_settings(settings, mode="polling"), telegram_invites_per_demo_space=0),
+                     clock=clock, prices=prices, llm=fk.FakeLLM(), telegram_api=tg)
+    with TestClient(app, base_url=ORIGIN) as client:
+        api = Api(client)
+        api.login()
+        r = api.post("/destinations", {"kind": "phone", "address": "+5491155550000", "label": "Cuenta nueva",
+                                       "beneficiary_id": app.state.container.ledger.beneficiaries(
+                                           api.get("/session").json()["space_id"])[0]["id"],
+                                       "secret_word": "Mandarina", "secret_shared_by_call": True})
+        assert r.status_code == 200, r.text
+        assert r.json()["invite"] is None

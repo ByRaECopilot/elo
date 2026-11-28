@@ -7,7 +7,7 @@ import os
 from dataclasses import replace
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import httpx
 from fastapi import FastAPI
@@ -15,6 +15,7 @@ from fastapi import FastAPI
 from apoyo.agent import draft_mandate
 from apoyo.agent.intents import categorize_expense, classify_message
 from apoyo.auth import FirebaseVerifier, IdentityVerifier
+from apoyo.auth.revocations import SessionRevocations
 from apoyo.api import install
 from apoyo.api.deps import Container
 from apoyo.belo import BeloOperator, BeloReader, ProposalStore, RealBelo, RoutedReader, SimulatedBelo
@@ -26,11 +27,14 @@ from apoyo.executor import Executor
 from apoyo.expenses import ExpenseService
 from apoyo.guardian import Guardian, GuardianDecider
 from apoyo.ledger import Ledger, SchemaMismatch, check_registry
-from apoyo.llm import LLMClient, build_llm
+from apoyo.llm import DeepSeekClient, LLMClient, build_llm
 from apoyo.observer import Observer
 from apoyo.pipeline import Pipeline
 from apoyo.prices import BeloPublicPriceFeed, PriceFeed
 from apoyo.scheduler import Scheduler
+from apoyo.scheduler.activity import SessionActivity
+from apoyo.shortfall import ShortfallService
+from apoyo.shortfall.store import ShortfallStore
 from apoyo.telegram import (
     BotApi,
     BotIdentity,
@@ -108,6 +112,12 @@ def build_container(settings: Settings, *, clock: Callable[[], datetime] | None 
         price_settings = settings if reader.provider == "simulated" else replace(settings, ars_static_fallback_rate=None)
         prices = BeloPublicPriceFeed(price_settings, clock, store=ledger)
     llm = llm or build_llm(settings)
+    if isinstance(llm, DeepSeekClient) and llm.space_info is None:
+        def space_info(space_id: str) -> tuple[str, str | None] | None:
+            row = ledger.space(space_id)
+            return (row["kind"], row["created_ip_hash"]) if row else None
+
+        llm.space_info = space_info      # el presupuesto distingue demo de owner y agrupa los espacios demo por IP
     belo_link = build_belo_link(settings, clock, belo_mcp_reader, belo_http_factory)
     real: RealBelo | None = None
     if belo_link is not None:
@@ -168,6 +178,11 @@ def build_container(settings: Settings, *, clock: Callable[[], datetime] | None 
                           expenses=expenses)
         runtime = TelegramRuntime(settings, api, bot, ledger, identity)
 
+    shortfall = ShortfallService(ledger, ShortfallStore(settings.shortfall_db_path), prices, notifier, settings, clock,
+                                 guardian.read_balance, lambda sid: real is not None and real.active(sid))
+    activity = SessionActivity()
+    revocations = SessionRevocations(settings.session_revocations_db_path)
+    revocations.prune(clock(), timedelta(seconds=settings.session_ttl_seconds))
     vault_moves = build_vault_moves(settings, ledger, clock, belo_link, writer=vault_writer, balances=vault_balances)
     container = Container(settings=settings, ledger=ledger, reader=reader, controls=belo, prices=prices,
                           guardian=guardian, pipeline=pipeline, clock=clock, seed_space=seed_space,
@@ -176,10 +191,11 @@ def build_container(settings: Settings, *, clock: Callable[[], datetime] | None 
                           telegram_health=runtime.status if runtime else (lambda: "off"),
                           llm_model=lambda: getattr(llm, "served_model", None) or settings.llm_model,
                           notifier=notifier, verifier=verifier, identity=id_verifier, seed_owner_space=seed_owner,
-                          expenses=expenses, belo_link=belo_link, real=real, vault_moves=vault_moves)
+                          expenses=expenses, belo_link=belo_link, real=real, vault_moves=vault_moves,
+                          shortfall=shortfall, activity=activity, revocations=revocations)
     views.bind(container)
     jobs = [vault_moves.poll_open] if vault_moves is not None else []     # el sondeo no depende de que alguien mire la web
-    return container, Scheduler(pipeline, ledger, settings, clock, expenses, jobs)
+    return container, Scheduler(pipeline, ledger, settings, clock, expenses, jobs, shortfall, activity)
 
 
 def create_app(settings: Settings | None = None, **overrides) -> FastAPI:

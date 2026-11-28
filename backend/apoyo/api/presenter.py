@@ -298,6 +298,7 @@ class Presenter:
             "collected": _usd(sum(r["amount_minor"] for r in rows)),
             "next_cut": self.next_cut_json(space_id),
             "preview": preview,
+            "shortfall": await self.c.shortfall.views(space_id) if self.c.shortfall is not None else [],
             "month_progress": {
                 "month": month, "collected_month": _usd(L.income_month_total(space_id, month, tz)),
                 "expected_month": _usd(got[1].expected_monthly_income_minor if got else 0),
@@ -452,8 +453,7 @@ class Presenter:
     async def balances(self, space_id: str, month: str) -> dict:
         L, now = self.L, self.c.clock()
         spendable = await self.c.guardian.read_balance(space_id)
-        reserved = sum(r["amount_minor"] for r in L.intents_with_status(space_id, now)
-                       if r["status"] in ("queued", "proposed", "pending_approval", "unknown"))
+        reserved = L.reserved_minor(space_id, now)
         got = self.mandate_rules(space_id)
         buffer_target = got[1].buffer_target_minor if got else 0
         free = None if spendable is None else max(0, spendable - reserved - buffer_target)

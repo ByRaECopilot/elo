@@ -1,6 +1,9 @@
 {$DEMO_DOMAIN:localhost} {
 	encode gzip
 
+	# Sin versiones: ni la de Caddy ni la que anuncian nginx y uvicorn detrás.
+	header -Server
+
 	header {
 		X-Content-Type-Options nosniff
 		Referrer-Policy strict-origin-when-cross-origin
@@ -22,7 +25,15 @@
 		}
 		reverse_proxy backend:8000
 	}
+	# CSP del HTML (el backend ya pone la suya en las respuestas JSON). Lo que la app carga y por qué:
+	#  - script: solo el bundle propio, más gapi (apis.google.com), que el SDK de Firebase carga para el popup de acceso;
+	#  - style: el CSS propio y Google Fonts; 'unsafe-inline' solo en estilos, para los iframes que inyecta el SDK;
+	#  - connect: la API propia, Firebase Auth y las fuentes (el service worker las vuelve a pedir para su caché);
+	#  - frame: el dominio de autenticación de Firebase (CSP_AUTH_DOMAIN = VITE_FIREBASE_AUTH_DOMAIN);
+	#  - worker/manifest: el service worker y el manifiesto de la PWA; img: el QR de Telegram es un data: URL.
+	# Para probar un cambio sin romper el acceso, cambia el nombre a Content-Security-Policy-Report-Only.
 	handle {
+		header Content-Security-Policy "default-src 'self'; script-src 'self' https://apis.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://fonts.googleapis.com https://fonts.gstatic.com; frame-src https://{$CSP_AUTH_DOMAIN:*.firebaseapp.com}; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
 		reverse_proxy frontend:80
 	}
 }

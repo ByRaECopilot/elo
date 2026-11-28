@@ -104,13 +104,47 @@ async def test_firma_ajena_algoritmo_distinto_y_kid_desconocido_se_rechazan():
 
 
 async def test_los_certificados_se_cachean_y_un_kid_nuevo_los_refresca():
+    clock = [0.0]
     certs = Certs()
-    v = verifier(certs)
+    v = verifier(certs, mono=lambda: clock[0])
     await v.verify(make_token())
     await v.verify(make_token())
     assert certs.calls == 1
     certs.certs = {"k1": CERT_PEM, "k2": CERT_PEM}
+    clock[0] = 61                                   # pasó el mínimo entre descargas: un kid nuevo vale la pena
     await v.verify(make_token(kid="k2"))
+    assert certs.calls == 2
+
+
+async def test_un_kid_desconocido_no_fuerza_mas_de_una_descarga_por_minuto():
+    clock = [0.0]
+    certs = Certs()
+    v = verifier(certs, mono=lambda: clock[0])
+    await v.verify(make_token())
+    for i in range(20):                             # basura con kids distintos, uno tras otro
+        clock[0] += 1
+        with pytest.raises(InvalidToken):
+            await v.verify(make_token(kid=f"inventado-{i}"))
+    assert certs.calls == 1
+    clock[0] = 61
+    with pytest.raises(InvalidToken):
+        await v.verify(make_token(kid="otro"))
+    assert certs.calls == 2
+    await v.verify(make_token())                    # y el kid bueno sigue entrando con la caché
+
+
+async def test_si_google_falla_tampoco_se_insiste_antes_de_un_minuto():
+    clock = [0.0]
+    certs = Certs(fail=True)
+    v = verifier(certs, mono=lambda: clock[0])
+    for _ in range(5):
+        clock[0] += 1
+        with pytest.raises(AuthUnavailable):
+            await v.verify(make_token())
+    assert certs.calls == 1
+    clock[0] = 61
+    with pytest.raises(AuthUnavailable):
+        await v.verify(make_token())
     assert certs.calls == 2
 
 

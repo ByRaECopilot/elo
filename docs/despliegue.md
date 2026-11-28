@@ -72,6 +72,7 @@ Con solo las obligatorias, la app arranca con la demo, sin LLM, sin bot y sin co
 | Cuentas con Firebase | `FIREBASE_PROJECT_ID` (backend) y `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID`, `VITE_APPLE_ENABLED` (frontend) |
 | Lectura de belo | `BELO_TOKEN_KEY` |
 | Mover el ahorro a una alcancía (apagado por defecto) | `VAULT_MOVES_ENABLED`, `VAULT_MOVES_SPACE_ID`, `BELO_WRITE_TOKEN_KEY`, `BELO_WRITE_TOOLS`, `VAULT_FIRST_TIME_CAP`, `VAULT_FIRST_TIME_COUNT`, `VAULT_PER_MOVE_CAP`, `VAULT_DAILY_CAP`, `VAULT_MONTHLY_CAP`, `VAULT_MOVE_CODE_WINDOW_MIN` |
+| Aviso de faltante | `SHORTFALL_NOTICE_DAYS` (días antes del pago en que avisa por Telegram; 3 por defecto) |
 | Operación | `APP_ENV`, `SCHEDULER_ENABLED`, `SESSION_RATE_PER_HOUR`, `DEMO_CLOCK_START`, `KILL_SWITCH_FILE`, `HTTP_PORT`, `HTTPS_PORT` |
 
 Notas:
@@ -83,7 +84,7 @@ Notas:
 - Con `TELEGRAM_MODE=webhook`, `PUBLIC_BASE_URL` debe empezar con `https://` y `TELEGRAM_WEBHOOK_SECRET`
   debe tener de 1 a 256 caracteres de `A-Za-z0-9_-`. Si falta algo, el backend no arranca.
 - Otras variables que reconoce el backend: `APOYO_DATA_DIR`, `APOYO_DB_PATH`, `APOYO_SIM_DB_PATH`,
-  `APOYO_BELO_LINK_DB_PATH`, `APOYO_BELO_MOVES_DB_PATH`, `PRICE_STATIC_FALLBACK` y `COOKIE_SECURE` (esta última solo en `dev`).
+  `APOYO_BELO_LINK_DB_PATH`, `APOYO_BELO_MOVES_DB_PATH`, `APOYO_SHORTFALL_DB_PATH`, `PRICE_STATIC_FALLBACK` y `COOKIE_SECURE` (esta última solo en `dev`).
 - Los secretos son: `SESSION_SALT`, la clave del LLM, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`
   y `BELO_TOKEN_KEY` (más `BELO_WRITE_TOKEN_KEY` si prendes la fase 2). Guárdalos en un gestor de secretos
   y no los pegues en tickets ni en el historial de comandos.
@@ -116,11 +117,14 @@ registro, el backend no arrancará en producción hasta que lo recrees; ver [dat
 ```bash
 docker compose ps
 docker compose exec -T backend python -c "import urllib.request;print(urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health').read().decode())"
-curl -s https://<tu-dominio>/api/v1/health
+curl -s https://<tu-dominio>/api/v1/health                                   # público: solo {"status":"ok"}
+curl -s -H "X-Health-Token: $HEALTH_TOKEN" https://<tu-dominio>/api/v1/health # con el detalle
 docker compose logs --tail=100 -f backend      # también caddy y frontend
 ```
 
-En `/api/v1/health` revisa que `db` esté bien, que `llm` y `telegram` estén en `ok` si los activaste, y que
+`HEALTH_TOKEN` (opcional, en `.env`) es el token de operador del detalle; sin él, el detalle solo se ve con la llamada
+directa desde el contenedor. El sondeo del host (`elo-healthcheck.sh`) solo mira el código 200 y no necesita el token.
+En el detalle de `/api/v1/health` revisa que `db` esté bien, que `llm` y `telegram` estén en `ok` si los activaste, y que
 `provider` sea el esperado.
 
 ## Respaldo

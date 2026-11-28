@@ -43,7 +43,7 @@ Comprueba que está vivo:
 
 ```bash
 curl http://127.0.0.1:8000/api/health      # {"status":"ok"}
-curl http://127.0.0.1:8000/api/v1/health   # estado de la base, el feed de precios, el LLM y Telegram
+curl http://127.0.0.1:8000/api/v1/health   # en local (sin proxy) trae el detalle: base, feed de precios, LLM y Telegram
 ```
 
 ## Frontend
@@ -81,7 +81,7 @@ cd backend
 uv run pytest -q
 ```
 
-Son más de 900 tests (hoy 916) y corren en un par de minutos. No necesitan red, claves ni servicios externos: los
+Son más de 1.000 tests y corren en un par de minutos. No necesitan red, claves ni servicios externos: los
 fixtures de `backend/tests/conftest.py` arman una aplicación completa con relojes falsos, un LLM falso,
 cotizaciones fijas y bases temporales. Cubren:
 

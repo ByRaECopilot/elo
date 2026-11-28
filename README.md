@@ -41,7 +41,7 @@ se le olvida, o el dinero se va antes de tiempo.
 4. **Tu equipo.** Si Lucía contrata a otros freelancers para un proyecto grande (por ejemplo, un diseñador en
    India), pagarles por banco cuesta comisiones altas y días de espera. En la cascada del corte hay un paso
    «Tu equipo»: cuando cobra el proyecto, Elo propone pagarle a cada colaborador en dólares digitales por belo,
-   en minutos y sin comisión bancaria. Va antes que el apoyo familiar (pagar el trabajo ya hecho antes que lo
+   en minutos, por belo en vez del banco. Va antes que el apoyo familiar (pagar el trabajo ya hecho antes que lo
    voluntario) y con las mismas guardas: destino registrado con palabra secreta, tope por movimiento y OK sobre
    el umbral. En una cuenta propia con belo real, el pago al equipo es solo una propuesta: Elo no mueve dinero
    en tu belo.
@@ -51,6 +51,14 @@ se le olvida, o el dinero se va antes de tiempo.
 6. **«Tu mes, en simple».** Cuánto entró, a dónde fue y cuánto le queda libre. Sus compras con la tarjeta
    de belo aparecen solas, categorizadas por el agente; si una no se reconoce, Elo pregunta. En una cuenta
    propia con tu belo vinculado, lo que cobras y gastas de verdad alimenta este resumen.
+
+7. **Aviso de faltante.** Antes de cada corte, Elo revisa si lo que tienes libre alcanza para los pagos que
+   vencen antes de tu próximo cobro esperado. Si no, te lo dice con anticipación: «Tu alquiler vence el 5 y tu
+   cobro esperado llega el 8: te faltarían USD 480,00», en una tarjeta del Panel y por Telegram (una sola vez
+   por faltante, 3 días antes del pago por defecto). Y te propone salidas: usar tu reserva si alcanza, pedirle
+   al cliente que adelante el pago o mover la fecha del corte. Son solo propuestas y texto: Elo no mueve nada
+   sin tu OK. Sin fechas de cobro esperadas no avisa nada: no las inventa. En la demo, «Simular cobro atrasado»
+   lo muestra en vivo.
 
 Comandos del bot para quien usa el espacio: `/plan`, `/corte`, `/mes` y `/ayuda`.
 
@@ -75,6 +83,8 @@ Elo separa dos trabajos que no deben mezclarse:
 Si el LLM no está disponible, la app sigue funcionando: el bot cae a reglas sin red y el reparto no
 depende del modelo.
 
+Prueba de seguridad ofensiva: 9 hallazgos, 9 corregidos ([detalle](docs/pentest.md)).
+
 ## Integración con belo (MCP)
 
 Lo que funciona hoy y lo que no, sin adornos:
@@ -84,9 +94,11 @@ Lo que funciona hoy y lo que no, sin adornos:
   movimiento, alcancías, rendimiento de cada alcancía, contactos, detalle de un contacto y direcciones de
   depósito. La lista está cerrada en el código y todo es solo lectura (ver la
   [tabla herramienta por herramienta](docs/integracion-belo-mcp.md#scopes-y-herramientas-de-lectura)). La
-  lectura de saldo, movimientos y alcancías se verificó en producción el 28 de noviembre a las 09:31 con la
-  cuenta del autor; las cinco herramientas nuevas están probadas con el MCP simulado y piden permisos nuevos
-  (`contacts:read`, `deposits:read`): un vínculo anterior debe **reconectarse**. Se ve en el Panel («Tu belo»,
+  ocho herramientas se verificaron contra belo real, en producción, el 28 de noviembre con la cuenta del
+  autor. Contactos y direcciones de depósito piden permisos nuevos (`contacts:read`, `deposits:read`): un
+  vínculo anterior debe **reconectarse**. **Belo no concede permisos de escritura a apps de terceros:** se pidió
+  `vaults:write` y se concedió solo `vaults:read` (28 de noviembre), así que mover dinero queda apagado; el
+  detalle está en [feedback-mcp-belo.md](docs/feedback-mcp-belo.md#hallazgo-añadido-28-nov-2026-1305-la-escritura-no-se-concede-a-apps-de-terceros). Se ve en el Panel («Tu belo»,
   «Cobra en belo», rendimiento real), al registrar una persona («Elegir de mis contactos de belo») y en
   Actividad, solo para cuentas propias (no en la demo).
 - **Feedback para belo sobre el MCP.** Lo que funcionó y lo que más nos frenó al integrarlo, con evidencia:
@@ -143,6 +155,7 @@ Carpetas principales:
 | `backend/apoyo/vault_moves` | servicio de movimientos a una alcancía: política, registro propio, doble firma y conciliación |
 | `backend/apoyo/belo_write` | el firmante: único camino de escritura hacia belo, aislado por tests de imports |
 | `backend/apoyo/expenses` | gastos con la tarjeta y su categoría |
+| `backend/apoyo/shortfall` | aviso de faltante: junta los insumos del cálculo (`domain/shortfall.py`, puro) y avisa por el panel y Telegram |
 | `backend/apoyo/auth` | verificación de ID tokens de Firebase |
 | `backend/tests` | suite de pytest |
 | `frontend/src` | React + Vite + TypeScript + Tailwind, PWA instalable |
@@ -215,7 +228,7 @@ cd backend
 uv run pytest
 ```
 
-916 tests: planificador y política, cortes y scheduler, guardián y concurrencia, bot de Telegram, palabra
+Más de 1.000 tests: planificador y política, cortes y scheduler, guardián y concurrencia, bot de Telegram, palabra
 secreta, gastos, autenticación, seguridad de la API, vínculo con belo, modo propuesta, movimientos a una
 alcancía (contra un adaptador falso) y fronteras entre módulos.
 El frontend se valida con `npm run build` (incluye el chequeo de tipos de TypeScript).
@@ -231,6 +244,7 @@ continuarlo:
 | [API](docs/api.md) | Endpoints, sesión, CSRF y errores |
 | [Datos](docs/datos.md) | Esquema, registro append-only y manejo del dinero |
 | [Seguridad](docs/seguridad.md) | Guardián, topes, kill switch, palabra secreta, OAuth, guardas de la escritura en belo y límites de frecuencia |
+| [Prueba de seguridad ofensiva](docs/pentest.md) | Qué se probó, los hallazgos por gravedad y su estado, y lo que resistió |
 | [Integración con belo (MCP)](docs/integracion-belo-mcp.md) | Lectura real, modo propuesta, mover el ahorro a una alcancía (apagado), vínculo por operador y el código por correo |
 | [Desarrollo local](docs/desarrollo-local.md) | Levantar el proyecto y correr los tests |
 | [Despliegue](docs/despliegue.md) | Variables, Docker + Caddy, respaldo y reversión |
@@ -242,7 +256,8 @@ Si quieres aportar, empieza por [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Lo que viene
 
 - **Probar la fase 2 contra belo real:** hoy el movimiento a una alcancía está construido y probado contra
-  un adaptador falso. El siguiente paso es listar las herramientas reales de belo, fijar su hash y hacer
+  un adaptador falso, y belo no concede escritura a apps de terceros (ver
+  [feedback-mcp-belo.md](docs/feedback-mcp-belo.md)). Si la concede, el siguiente paso es listar las herramientas reales de belo, fijar su hash y hacer
   la primera operación de 1.00 con tu confirmación y el código del correo.
 - **Que Elo elija el instrumento del ahorro:** comparar las alcancías y rendimientos de belo y proponer
   dónde poner el ahorro de cada corte.

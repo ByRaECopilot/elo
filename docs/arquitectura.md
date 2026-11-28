@@ -87,6 +87,7 @@ ejecutor, ni del bot al pipeline. Esas ausencias están impuestas por tests (ver
 | Contrato de movimientos | `backend/apoyo/vault_contract` | Tipos y un puerto (`VaultMovesPort`) que es lo único que la API conoce de mover el ahorro. Sin E/S, sin llaves, sin cliente de belo |
 | Movimientos a una alcancía | `backend/apoyo/vault_moves` | Política pura de movimientos reales, servicio (proponer, firma 1, inicio, código, sondeo —también desde el scheduler—, conciliación), registro propio `belo_moves.sqlite` y comando de operador. Con el flag apagado no se construye ni abre nada |
 | Firmante | `backend/apoyo/belo_write` | Único camino de escritura hacia belo: lista blanca de herramientas con hash del esquema, adaptador MCP, cifrado del token de escritura y un adaptador falso para tests |
+| Aviso de faltante | `backend/apoyo/shortfall` | Compara lo libre con los pagos que vencen antes del próximo cobro esperado (cálculo puro en `domain/shortfall.py`), alimenta la tarjeta del Panel y avisa por Telegram una vez por faltante. Archivo propio `shortfall.sqlite` |
 | Gastos | `backend/apoyo/expenses` | Categoriza lo que pagas con la tarjeta y lo deja a disposición de «Tu mes» |
 | Cuentas | `backend/apoyo/auth` | Verifica ID tokens de Firebase en el servidor |
 | API | `backend/apoyo/api` | Routers, sesión, CSRF, límites de frecuencia y formato de errores |
@@ -178,6 +179,35 @@ En palabras:
 
 Una aprobación se decide con la misma función desde la web y desde Telegram; solo cambia cómo se autentica
 quien decide. Si dos canales deciden lo mismo, el segundo recibe un 409.
+
+## Aviso de faltante
+
+Antes de cada corte (y siempre que se abre el Panel) Elo se pregunta si lo libre alcanza para los pagos propios
+que vencen antes del **próximo cobro esperado**. Todo es lectura y texto: nada de esto mueve dinero.
+
+- **El cálculo es puro** (`domain/shortfall.py`, `Decimal`, sin reloj ni E/S). Toma los pagos sin cubrir que
+  vencen desde hoy y antes del cobro, los acumula por fecha y los compara con lo **libre**: saldo menos lo ya
+  reservado y menos la reserva objetivo. Los cobros que entraron y siguen sin repartir ya están dentro del
+  saldo, así que no se suman otra vez. La reserva se evalúa aparte: si alcanza para el hueco, aparece la opción
+  «usar tu reserva».
+- **Sin fechas de cobro esperadas no hay aviso.** Elo no supone una fecha ni usa el próximo corte como
+  sustituto. Tampoco avisa con un cobro esperado ya vencido, un saldo ilegible o un pago sin cotización.
+- **Los insumos** los junta `ShortfallService`: plan firmado, saldo de `guardian.read_balance` (en una cuenta
+  con belo real es el saldo real leído), `Ledger.reserved_minor` y la cotización de `prices`. En una cuenta real
+  el aviso lleva `proposal_mode: true` y su texto lo dice: Elo solo propone.
+- **Dónde se ve.** `GET /period` trae `shortfall` (la tarjeta del Panel) y el scheduler llama a
+  `notify_due` en cada vuelta de cada espacio: si el pago vence en `SHORTFALL_NOTICE_DAYS` días o menos
+  (3 por defecto) manda **un** mensaje por Telegram. «Una vez» es por faltante (pago, vencimiento y cobro
+  esperado); si cambia la fecha del cobro es otro faltante. Sin chat vinculado no se marca como enviado.
+  Un envío fallido no se reintenta. Como `notifications` tiene un `CHECK` con los tipos del registro, este
+  aviso sale sin fila ahí (se anota en el log).
+- **Dónde viven los datos.** Las fechas de cobro esperadas y los avisos ya enviados están en `shortfall.sqlite`
+  (`expected_collection` y `shortfall_notice_sent`), aparte del registro porque su huella obligaría a
+  recrearlo. Hoy solo la demo escribe fechas (ver abajo); belo no expone cobros por venir.
+- **La demo.** Lucía arranca sin fechas de cobro esperadas: el Panel, el corte y las cifras de las tomas son
+  idénticas a las de antes. El botón «Simular cobro atrasado» (`POST /demo/late-collection`) fija el cobro
+  esperado 3 días después del próximo pago que vence (el alquiler del día 5, cobro el 8) y el aviso aparece.
+  Un cobro que entra y alcanza lo apaga.
 
 ## Concurrencia
 

@@ -27,12 +27,33 @@ def test_sin_cookie_todo_get_es_401(app):
             assert r.status_code == 401 and r.json()["error"]["code"] == "NO_SESSION", path
 
 
-def test_health_no_necesita_sesion(app):
+def test_health_publico_solo_dice_si_esta_ok_y_no_necesita_sesion(app):
     with TestClient(app, base_url=ORIGIN) as c:
-        body = c.get("/api/v1/health").json()
-        assert body == {"db": "ok", "price_feed": "ok", "llm": "disabled", "llm_model": "deepseek-chat",
-                        "provider": "simulated", "telegram": "off"}
+        assert c.get("/api/v1/health").json() == {"status": "ok"}
         assert c.get("/api/health").json() == {"status": "ok"}
+
+
+def test_el_detalle_del_health_pide_el_token_de_operador(settings, clock, prices):
+    app = create_app(replace(settings, health_token="token-de-operador"), clock=clock, prices=prices)
+    detail = {"db": "ok", "price_feed": "ok", "llm": "disabled", "llm_model": "deepseek-chat",
+              "provider": "simulated", "telegram": "off", "status": "ok"}
+    with TestClient(app, base_url=ORIGIN) as c:
+        assert c.get("/api/v1/health", headers={"X-Health-Token": "otro"}).json() == {"status": "ok"}
+        assert c.get("/api/v1/health", headers={"X-Health-Token": "token-de-operador"}).json() == detail
+
+
+def test_sin_token_configurado_ningun_valor_abre_el_detalle(app):
+    with TestClient(app, base_url=ORIGIN) as c:
+        assert c.get("/api/v1/health", headers={"X-Health-Token": ""}).json() == {"status": "ok"}
+
+
+@pytest.mark.parametrize("headers", [{}, {"X-Forwarded-For": "127.0.0.1"}])
+def test_el_detalle_del_health_se_abre_desde_localhost_solo_sin_proxy(app, headers):
+    """Una llamada directa desde el propio contenedor ve el detalle; una que pasó por el proxy (trae X-Forwarded-For,
+    aunque diga 127.0.0.1) no."""
+    with TestClient(app, base_url=ORIGIN, client=("127.0.0.1", 50000)) as c:
+        body = c.get("/api/v1/health", headers=headers).json()
+        assert ("db" in body) == (not headers)
 
 
 def test_post_sin_origin_o_con_origin_ajeno_es_403(api):
@@ -390,3 +411,107 @@ def test_borrador_sin_modelo_devuelve_formulario_vacio_con_aviso(api):
     assert api.get("/state").json()["llm_status"] == "disabled"
     assert api.post("/mandate/draft", {"text": ""}).status_code == 422
     assert api.post("/mandate/draft", {"text": "x" * 2001}).status_code == 422
+
+
+# ---------------------------------------------------------------- pentest 2026-11-28 · A-1 (espacios demo sin tope)
+def test_reiniciar_con_sesion_tiene_su_propio_tope_y_termina_en_429(settings, clock, prices):
+    app = create_app(replace(settings, reset_rate_per_hour=3), clock=clock, prices=prices)
+    h = {"Origin": ORIGIN}
+    with TestClient(app, base_url=ORIGIN) as c:
+        assert c.post("/api/v1/session", headers=h).status_code == 200          # alta anónima
+        codes = [c.post("/api/v1/session", headers=h).status_code for _ in range(5)]   # cada vuelta con la cookie vigente
+        assert codes == [200, 200, 200, 429, 429]
+
+
+def test_reusar_la_cookie_original_no_evade_el_tope_por_ip(settings, clock, prices):
+    """Tras el primer reinicio la cookie original queda revocada: repetirla cuenta como alta anónima y topa."""
+    app = create_app(replace(settings, session_rate_per_hour=3), clock=clock, prices=prices)
+    h = {"Origin": ORIGIN}
+    with TestClient(app, base_url=ORIGIN) as c:
+        assert c.post("/api/v1/session", headers=h).status_code == 200
+        original = c.cookies.get("apoyo_sid")
+        codes = []
+        for _ in range(5):
+            c.cookies.clear()
+            c.cookies.set("apoyo_sid", original)
+            codes.append(c.post("/api/v1/session", headers=h).status_code)
+        assert codes == [200, 200, 200, 429, 429]       # 1.ª: reinicio válido; luego altas anónimas
+
+
+def test_el_tope_de_reinicios_no_consume_el_de_altas_anonimas(settings, clock, prices):
+    app = create_app(replace(settings, reset_rate_per_hour=1, session_rate_per_hour=2), clock=clock, prices=prices)
+    h = {"Origin": ORIGIN}
+    with TestClient(app, base_url=ORIGIN) as a, TestClient(app, base_url=ORIGIN) as b:
+        assert a.post("/api/v1/session", headers=h).status_code == 200
+        assert a.post("/api/v1/session", headers=h).status_code == 200          # el único reinicio de la hora
+        assert a.post("/api/v1/session", headers=h).status_code == 429
+        assert b.post("/api/v1/session", headers=h).status_code == 200          # la segunda alta anónima sigue libre
+
+
+def test_abrir_una_sesion_nueva_revoca_la_anterior(app):
+    h = {"Origin": ORIGIN}
+    with TestClient(app, base_url=ORIGIN) as c:
+        c.post("/api/v1/session", headers=h)
+        old = c.cookies.get("apoyo_sid")
+        c.post("/api/v1/session", headers=h)                                     # reinicio: la cookie nueva reemplaza
+        new = c.cookies.get("apoyo_sid")
+        assert new != old and c.get("/api/v1/session").status_code == 200
+        c.cookies.clear()
+        c.cookies.set("apoyo_sid", old)                                          # quien guardó la anterior no entra
+        assert c.get("/api/v1/session").status_code == 401
+        assert c.get("/api/v1/state").status_code == 401
+
+
+# ---------------------------------------------------------------- pentest 2026-11-28 · M-1 (el logout no revocaba)
+def test_cerrar_sesion_la_revoca_en_el_servidor(app):
+    h = {"Origin": ORIGIN}
+    with TestClient(app, base_url=ORIGIN) as c:
+        r = c.post("/api/v1/session", headers=h).json()
+        saved = c.cookies.get("apoyo_sid")
+        assert c.post("/api/v1/session/logout", headers=h).status_code == 200
+        c.cookies.clear()
+        c.cookies.set("apoyo_sid", saved)                                        # la cookie copiada antes de salir
+        assert c.get("/api/v1/session").status_code == 401
+        assert c.post("/api/v1/pause", json={"paused": True},
+                      headers={**h, "X-CSRF-Token": r["csrf_token"]}).status_code == 401
+
+
+def test_la_revocacion_sobrevive_a_un_reinicio_del_servidor(settings, clock, prices, tmp_path):
+    settings = replace(settings, session_revocations_db_path=str(tmp_path / "rev.sqlite"))
+    h = {"Origin": ORIGIN}
+    with TestClient(create_app(settings, clock=clock, prices=prices), base_url=ORIGIN) as c:
+        c.post("/api/v1/session", headers=h)
+        saved = c.cookies.get("apoyo_sid")
+        c.post("/api/v1/session/logout", headers=h)
+    with TestClient(create_app(settings, clock=clock, prices=prices), base_url=ORIGIN) as c2:
+        c2.cookies.set("apoyo_sid", saved)
+        assert c2.get("/api/v1/session").status_code == 401
+
+
+# ---------------------------------------------------------------- pentest 2026-11-28 · B-1 (plan sin tope superior)
+def _sign_with(api, mutate):
+    version, rules = _rules_json(api)
+    mutate(rules)
+    return api.post("/mandate", {"base_version": version, "rules": rules, "acknowledged_warnings": []})
+
+
+def test_el_plan_rechaza_montos_por_encima_del_tope(api):
+    for field in ("pay_amount_minor",):
+        r = _sign_with(api, lambda rules: rules["obligations"][0].update({field: 2 ** 70}))
+        assert r.status_code == 422 and r.json()["error"]["code"] == "VALIDATION_ERROR"
+        assert any(d["code"] == "less_than_equal" for d in r.json()["error"]["details"])
+    for field in ("approval_threshold_minor", "per_move_cap_minor", "buffer_target_minor",
+                  "expected_monthly_income_minor"):
+        r = _sign_with(api, lambda rules: rules.update({field: 10_000_000_001}))
+        assert r.status_code == 422, field
+    assert _sign_with(api, lambda rules: rules.update({"approval_threshold_minor": 10_000_000_000})).status_code == 200
+
+
+def test_el_plan_rechaza_textos_y_listas_demasiado_largos(api):
+    r = _sign_with(api, lambda rules: rules["obligations"][0].update({"label": "x" * 81}))
+    assert r.status_code == 422 and r.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert _sign_with(api, lambda rules: rules["support"][0].update({"purpose": "x" * 81})).status_code == 422
+    assert _sign_with(api, lambda rules: rules["savings"].update({"goal_name": "x" * 81})).status_code == 422
+    assert _sign_with(api, lambda rules: rules["obligations"][0].update({"key": "k" * 81})).status_code == 422
+    assert _sign_with(api, lambda rules: rules.update({"obligations": rules["obligations"] * 11})).status_code == 422
+    assert _sign_with(api, lambda rules: rules["savings"].update({"goal_name": "x" * 80})).status_code == 200

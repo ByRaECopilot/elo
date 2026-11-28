@@ -7,7 +7,11 @@ from typing import Annotated, Literal, Union
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
-Minor = Annotated[StrictInt, Field(gt=0)]
+MAX_MINOR = 10_000_000_000        # el mismo tope que un cobro de la demo: 100 millones de unidades
+Minor = Annotated[StrictInt, Field(gt=0, le=MAX_MINOR)]
+Text = Annotated[str, Field(max_length=80)]
+Id = Annotated[str, Field(max_length=80)]
+MAX_RULES = 20
 Bucket = Literal["obligations", "team", "support", "buffer", "savings"]
 BUCKETS: tuple[str, ...] = ("obligations", "team", "support", "buffer", "savings")
 
@@ -17,18 +21,18 @@ class _Strict(BaseModel):
 
 
 class ObligationRule(_Strict):
-    key: str
-    label: str
-    destination_id: str
+    key: Text
+    label: Text
+    destination_id: Id
     pay_amount_minor: Minor
     pay_currency: Literal["PEN", "ARS", "USD"]
     due_day: Annotated[StrictInt, Field(ge=1, le=28)]
 
 
 class SupportRule(_Strict):
-    beneficiary_id: str
-    destination_id: str
-    purpose: str
+    beneficiary_id: Id
+    destination_id: Id
+    purpose: Text
     pay_amount_minor: Minor
     pay_currency: Literal["ARS", "PEN", "USD"]
 
@@ -37,15 +41,15 @@ class TeamRule(_Strict):
     """Pago a un colaborador (rol «equipo») cuando entra el cobro de un proyecto: `project` es el texto que identifica
     al pagador del cobro (su contraparte o descripción). El pago es un intent de apoyo con propósito «proyecto»."""
 
-    beneficiary_id: str
-    destination_id: str
+    beneficiary_id: Id
+    destination_id: Id
     project: Annotated[str, Field(min_length=1, max_length=80)]
     pay_amount_minor: Minor
     pay_currency: Literal["USD", "PEN", "ARS"]
 
 
 class SavingsRule(_Strict):
-    goal_name: str
+    goal_name: Text
     goal_target_minor: Minor
     surplus_bps: Annotated[StrictInt, Field(ge=0, le=10000)]
     target_asset: Literal["USDT", "USDC"]
@@ -89,9 +93,9 @@ class MandateRules(_Strict):
     base_currency: Literal["USD"] = "USD"
     expected_monthly_income_minor: Minor
     priority_order: list[Bucket]
-    obligations: list[ObligationRule]
-    support: list[SupportRule]
-    team: list[TeamRule] = []
+    obligations: Annotated[list[ObligationRule], Field(max_length=MAX_RULES)]
+    support: Annotated[list[SupportRule], Field(max_length=MAX_RULES)]
+    team: Annotated[list[TeamRule], Field(max_length=MAX_RULES)] = []
     support_cap_income_bps: Annotated[StrictInt, Field(ge=0, le=10000)]
     buffer_target_minor: Minor
     savings: SavingsRule

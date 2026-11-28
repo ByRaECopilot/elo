@@ -8,6 +8,7 @@ import { MonthSimple, YieldBlock } from "../components/MonthSimple";
 import { DemoGuide } from "../components/Narrator";
 import { BeloCard } from "../components/BeloCard";
 import { CobraEnBelo } from "../components/CobraEnBelo";
+import { ShortfallCard } from "../components/ShortfallCard";
 import { TelegramCard } from "../components/TelegramCard";
 import { PageHeader, Screen } from "../components/Shell";
 import { fmtCountdown } from "../lib/format";
@@ -243,6 +244,8 @@ export function PanelScreen() {
           </Notice>
         )}
       </div>
+
+      <ShortfallCard notices={period?.shortfall ?? []} />
 
       {/* En escritorio: izquierda = corte, mes y guía; derecha = meta y Telegram, que abarca las dos filas para no
           dejar huecos bajo el corte cuando la columna derecha es más alta. En móvil el orden es el de siempre. */}

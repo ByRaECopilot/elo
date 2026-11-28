@@ -35,6 +35,7 @@ import type {
   NextCut,
   PeriodView,
   PlannedMove,
+  ShortfallNotice,
   YieldView,
 } from "./types";
 
@@ -89,6 +90,19 @@ function limaMonth(ms: number): string {
 function monthName(month: string): string {
   const [y, m] = month.split("-").map(Number);
   return new Date(y, m - 1, 1).toLocaleDateString("es", { month: "long" });
+}
+
+const MONTHS_ES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+const DAY_MS = 86_400_000;
+
+/** Día local de Lima como `YYYY-MM-DD` (los cobros esperados y los vencimientos viajan así). */
+function limaDay(ms: number): string {
+  return new Date(ms - LIMA_OFFSET_H * 3600_000).toISOString().slice(0, 10);
+}
+/** «el 5» dentro del mes en curso; «el 5 de diciembre» si cae en otro. */
+function whenEs(day: string, today: string): string {
+  const [, m, d] = day.split("-").map(Number);
+  return day.slice(0, 7) === today.slice(0, 7) ? `el ${d}` : `el ${d} de ${MONTHS_ES[m - 1]}`;
 }
 
 /** Próximo corte del calendario de Lucía: el 15 y fin de mes, 18:00 hora de Lima. */
@@ -368,6 +382,8 @@ class Engine {
   seq = 0;
   expenses: ExpenseView[] = [];
   cardN = 0;
+  /** Día `YYYY-MM-DD` del cobro esperado; null = sin fechas de cobro esperadas (la demo arranca así). */
+  expectedOn: string | null = null;
 
   constructor() {
     const seed = params.get("seed");
@@ -380,6 +396,7 @@ class Engine {
     this.recs = [];
     this.expenses = [];
     this.cardN = 0;
+    this.expectedOn = null;
     this.demoCutAt = null;
     this.lastCutAt = null;
     this.seen = new Map();
@@ -829,6 +846,7 @@ class Engine {
       collected: usd(base),
       next_cut: this.rules.cut_schedule.rules.length ? this.nextCut() : null,
       preview,
+      shortfall: this.shortfall(),
       month_progress: {
         month: limaMonth(Date.now()),
         collected_month: usd(this.cols.reduce((s, c) => s + c.amount.amount_minor, 0)),
@@ -837,6 +855,98 @@ class Engine {
         obligations_total: this.rules.obligations.length,
       },
     };
+  }
+
+  /** Próximo vencimiento de cada pago propio sin cubrir este mes: `YYYY-MM-DD`, USD (con el redondeo hacia arriba del backend). */
+  private duePayments(): { key: string; label: string; due_on: string; minor: number }[] {
+    const today = limaDay(Date.now());
+    const month = limaMonth(Date.now());
+    const paid = new Set(this.views().filter((i) => i.kind === "own_payment" && i.status === "executed").map((i) => i.destination?.id));
+    const out: { key: string; label: string; due_on: string; minor: number }[] = [];
+    for (const o of this.rules.obligations) {
+      let [y, m] = month.split("-").map(Number);
+      let due = `${y}-${String(m).padStart(2, "0")}-${String(o.due_day).padStart(2, "0")}`;
+      if (due < today || (due.slice(0, 7) === month && paid.has(o.destination_id))) {
+        [y, m] = m === 12 ? [y + 1, 1] : [y, m + 1];
+        due = `${y}-${String(m).padStart(2, "0")}-${String(o.due_day).padStart(2, "0")}`;
+      }
+      const minor = o.pay_currency === "PEN" ? Math.ceil(o.pay_amount_minor / PEN_PER_USD) : o.pay_amount_minor;
+      out.push({ key: o.key, label: o.label, due_on: due, minor });
+    }
+    return out.sort((a, b) => a.due_on.localeCompare(b.due_on));
+  }
+
+  /** «Simular cobro atrasado»: el cobro esperado llega 3 días después del próximo pago. */
+  lateCollection(): { label: string; expected_on: string } {
+    const first = this.duePayments()[0];
+    if (!first) throw new ApiError(409, "NO_PAYMENT_AHEAD", "No hay un pago próximo al que atrasarle el cobro.");
+    this.expectedOn = limaDay(Date.parse(`${first.due_on}T12:00:00Z`) + 3 * DAY_MS + LIMA_OFFSET_H * 3600_000);
+    return { label: "Cliente de EE. UU.", expected_on: this.expectedOn };
+  }
+
+  /** Mismo cálculo que el backend: lo libre (saldo menos lo reservado y la reserva objetivo) frente a los pagos que vencen antes del cobro. */
+  shortfall(): ShortfallNotice[] {
+    if (!this.expectedOn) return [];
+    const today = limaDay(Date.now());
+    if (this.expectedOn < today) return [];
+    const b = this.state().balances;
+    if (!b.spendable) return [];
+    const held = Math.max(0, b.spendable.amount_minor - b.reserved.amount_minor);
+    const target = this.rules.buffer_target_minor;
+    const free = Math.max(0, held - target);
+    const reserve = Math.min(target, held);
+    const out: ShortfallNotice[] = [];
+    let need = 0;
+    let gapBefore = 0;
+    for (const p of this.duePayments().filter((x) => x.due_on >= today && x.due_on < this.expectedOn!)) {
+      need += p.minor;
+      const gap = Math.max(0, need - free);
+      if (gap > gapBefore) {
+        const missing = gap - gapBefore;
+        const own = `tu ${p.label.charAt(0).toLowerCase()}${p.label.slice(1)}`;
+        const day = Number(p.due_on.slice(8));
+        const due = whenEs(p.due_on, today);
+        const got = whenEs(this.expectedOn, today);
+        const options: ShortfallNotice["options"] = [];
+        if (gap <= reserve)
+          options.push({
+            key: "use_reserve",
+            title: "Usar tu reserva para cubrirlo",
+            detail: `Tu reserva tiene ${usd(reserve).display} y alcanza. Elo propondría pagar ${own} con ella y la repondría con tu próximo cobro, según tu plan. Nada se mueve sin tu OK.`,
+            draft: null,
+          });
+        options.push(
+          {
+            key: "ask_client_advance",
+            title: "Pedirle al cliente que adelante el pago",
+            detail: `Si el cobro llega antes de ${due}, ${own} queda cubierto. Te dejo el mensaje listo; Elo no lo envía por ti.`,
+            draft: `Hola, ¿cómo estás? ¿Podrías adelantar el pago pendiente para que me llegue antes de ${due}? Tengo un pago con esa fecha. ¡Gracias!`,
+          },
+          {
+            key: "move_cut",
+            title: "Mover la fecha del corte",
+            detail: `Si tu corte cae ${got}, cuando ya entró el cobro, Elo reparte con ese dinero y paga ${own}, aunque unos días después de su fecha. La fecha se cambia en tu plan, con tu firma. Nada se mueve sin tu OK.`,
+            draft: null,
+          },
+        );
+        out.push({
+          key: `${p.key}:${p.due_on}:${this.expectedOn}`,
+          obligation_key: p.key,
+          label: p.label,
+          due_on: p.due_on,
+          collection_on: this.expectedOn,
+          collection_label: "Cliente de EE. UU.",
+          payment: usd(p.minor),
+          shortfall: usd(missing),
+          headline: `Ojo: te faltarían ${usd(missing).display} para ${own} del día ${day}`,
+          detail: `${own.charAt(0).toUpperCase()}${own.slice(1)} vence ${due} y tu cobro esperado llega ${got}: te faltarían ${usd(missing).display}.`,
+          proposal_mode: false,
+          options,
+        });
+      }
+      gapBefore = gap;
+    }
+    return out;
   }
 
   summary(): MonthInSimple {
@@ -1026,6 +1136,11 @@ export const fixtureApi: Api = {
     engine.seen.set(client_request_id, col.movement_id);
     const { split: _s, ...view } = col;
     return { movement_external_id: `ext-${col.movement_id}`, collection: view, period: engine.period() };
+  },
+  async demoLateCollection() {
+    await delay(250);
+    const expected_collection = engine.lateCollection();
+    return { expected_collection, period: engine.period() };
   },
   async demoCut(inSeconds = 120) {
     await delay(200);

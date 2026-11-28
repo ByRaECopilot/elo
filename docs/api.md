@@ -47,9 +47,9 @@ Reglas:
 5. `POST /api/telegram/webhook` no usa cookie ni CSRF: lo autentica el secreto del encabezado
    `X-Telegram-Bot-Api-Secret-Token`.
 
-`POST /session/logout` solo borra la cookie del navegador. Las sesiones son filas del registro y caducan
-solas, así que una cookie ya copiada sigue siendo válida hasta entonces (riesgo aceptado y documentado en
-[seguridad.md](seguridad.md)).
+`POST /session/logout` revoca la sesión en el servidor (queda en `session_revocations.sqlite`) y borra la cookie
+del navegador: una cookie ya copiada deja de valer. Abrir una sesión nueva con `POST /session` revoca igual la
+anterior.
 
 Un recurso de otro espacio **responde 404**, nunca 403, para no revelar que existe.
 
@@ -88,7 +88,7 @@ Los 422 añaden `details: [{ "path": "...", "code": "..." }]` dentro de `error`.
 | `POST /session` | — | `{space_id, csrf_token, kind: "demo"}` | Siempre crea un espacio demo nuevo. Solo `Origin`. 300 por hora y por IP |
 | `GET /session` | — | `{space_id, csrf_token, kind}` | Reabre el token CSRF de la sesión actual |
 | `POST /session/firebase` | `{id_token}` (1 a 4096 caracteres) | `{space_id, csrf_token, kind: "owner", created}` | 404 si el backend no tiene `FIREBASE_PROJECT_ID`. 30 por hora y por IP |
-| `POST /session/logout` | — | `{ok: true}` | Solo borra la cookie |
+| `POST /session/logout` | — | `{ok: true}` | Revoca la sesión y borra la cookie |
 
 ### Lectura del estado
 
@@ -96,12 +96,12 @@ Los 422 añaden `details: [{ "path": "...", "code": "..." }]` dentro de `error`.
 |---|---|---|
 | `GET /state` | `AppState` | Saldos, mes, período, aprobaciones pendientes, estado del LLM y de Telegram, versión del plan y de dónde salen los datos (`data_source`, `proposal_mode`; ver abajo) |
 | `GET /feed?limit=50` | `{intents: Intent[]}` | De 1 a 200, más nuevo primero. En modo propuesta, las líneas del corte llegan con estado `proposed` (o `expired` si ya venció su mes) |
-| `GET /period` | `PeriodView` | Cobros sin repartir, próximo corte y vista previa de lo que haría un corte ahora. No escribe |
+| `GET /period` | `PeriodView` | Cobros sin repartir, próximo corte, vista previa de lo que haría un corte ahora y `shortfall` (los avisos de faltante vigentes; `[]` si no hay). No escribe |
 | `GET /cuts?limit=20` | `{cuts: CutRunBrief[]}` | De 1 a 100 |
 | `GET /cuts/{id}` | `CutRun` | El detalle de un corte, con sus intenciones en orden de ejecución |
 | `GET /summary?month=YYYY-MM` | `MonthInSimple` | «Tu mes, en simple»; por defecto el mes en curso del espacio. Incluye `data_source`, `proposal_mode` y `proposed` (ver abajo) |
 | `GET /expenses?month=YYYY-MM` | `ExpensesView` | Gastos categorizados del mes |
-| `GET /health` | `{db, price_feed, llm, llm_model, provider, telegram}` | Estado interno |
+| `GET /health` | `{status: "ok" \| "degraded"}` | Público. Con el token de operador (`X-Health-Token` = `HEALTH_TOKEN`) o en una llamada directa desde el propio equipo (sin `X-Forwarded-For`) agrega `{db, price_feed, llm, llm_model, provider, telegram}` |
 | `GET /api/health` | `{status: "ok"}` | Sonda para Docker; está fuera de `/api/v1` |
 
 #### De dónde salen los datos: `data_source` y `proposal_mode`
@@ -265,6 +265,28 @@ Códigos de bloqueo de la política (409): `VAULT_MOVES_DISABLED`, `GLOBAL_KILL_
 `OVER_PER_MOVE_CAP`, `OVER_DAILY_CAP`, `OVER_MONTHLY_CAP`, `MOVE_IN_FLIGHT`, `BALANCE_UNKNOWN` e
 `INSUFFICIENT_BALANCE`.
 
+### Aviso de faltante (`period.shortfall`)
+
+Cada elemento avisa de un pago que vence antes del próximo cobro esperado y que lo libre no cubre:
+`{key, obligation_key, label, due_on, collection_on, collection_label, payment, shortfall, headline, detail,
+proposal_mode, options}`. Las fechas son `YYYY-MM-DD` del día local; `payment` y `shortfall` son `Money` en USD.
+
+```json
+{
+  "headline": "Ojo: te faltarían USD 480,00 para tu alquiler del día 5",
+  "detail": "Tu alquiler vence el 5 de diciembre y tu cobro esperado llega el 8 de diciembre: te faltarían USD 480,00.",
+  "options": [
+    {"key": "ask_client_advance", "title": "Pedirle al cliente que adelante el pago", "detail": "…", "draft": "Hola, …"},
+    {"key": "move_cut", "title": "Mover la fecha del corte", "detail": "…", "draft": null}
+  ]
+}
+```
+
+`options` son solo texto, nunca una acción que mueva dinero. `use_reserve` aparece únicamente si la reserva
+alcanza; `draft` es el mensaje al cliente, que se copia y Elo no envía. En una cuenta con belo real
+`proposal_mode` es `true`. El aviso por Telegram sale una vez por faltante, `SHORTFALL_NOTICE_DAYS` días
+(3 por defecto) antes del vencimiento.
+
 ### Controles de demo
 
 Solo funcionan con el proveedor simulado; con otro, responden 404.
@@ -273,10 +295,11 @@ Solo funcionan con el proveedor simulado; con otro, responden 404.
 |---|---|---|
 | `POST /demo/collection` | `{payer, amount_minor?, client_request_id}` | Inyecta un cobro de prueba (`us_client`, `freelance_project` o `agency_project`, el «Proyecto con agencia de EE. UU.» que activa el pago a Arjun). **No corre ningún corte**; es idempotente por `client_request_id` |
 | `POST /demo/cut` | `{in_seconds?}` | De 10 a 3600, por defecto 120. Programa un corte de prueba y despierta al scheduler; corre a más tardar un segundo después de la hora |
+| `POST /demo/late-collection` | — | «Simular cobro atrasado»: fija el cobro esperado 3 días después del próximo pago propio sin cubrir y devuelve `{expected_collection: {label, expected_on}, period}`. Solo guarda una fecha: no mueve dinero ni corta. 409 `NO_PAYMENT_AHEAD` si no hay pago próximo |
 | `POST /demo/card-purchase` | — | Simula una compra con la tarjeta y la categoriza. 409 `CARD_DECLINED` si no hay saldo |
 | `POST /demo/beneficiary-reply` | `{destination_id, word}` | Hace de familiar que responde la palabra secreta, con el mismo servicio que usa Telegram |
 
-Estos cuatro controles comparten con `POST /mandate/draft` un cupo de 30 solicitudes cada 10 minutos por
+Estos cinco controles comparten con `POST /mandate/draft` un cupo de 30 solicitudes cada 10 minutos por
 sesión.
 
 ## Límites de frecuencia
@@ -285,10 +308,11 @@ Ventana deslizante en memoria, válida con un solo worker.
 
 | Qué | Límite |
 |---|---|
-| `POST /session` | 300 por hora y por IP (configurable con `SESSION_RATE_PER_HOUR`). No cuenta si ya hay sesión válida |
+| `POST /session` sin sesión válida | 300 por hora y por IP (configurable con `SESSION_RATE_PER_HOUR`) |
+| `POST /session` con sesión válida (reiniciar la demo) | 20 por hora y por IP, en un cupo aparte (`RESET_RATE_PER_HOUR`) |
 | `POST /session/firebase` | 30 por hora y por IP; cuenta también los intentos con token inválido |
 | Borrador, controles de demo | 30 cada 10 minutos por sesión |
-| Invitaciones de Telegram | 10 por hora por sesión |
+| Invitaciones de Telegram | 10 por hora por sesión; un espacio demo emite como máximo 10 en total |
 | Texto libre por Telegram | 10 por hora por chat |
 | `/belo/connect` y `/belo/summary` | 10 y 30 cada 10 minutos por espacio |
 | `/belo/contacts`, `/belo/contacts/{id}`, `/belo/deposit-addresses`, `/belo/transactions/{id}` | 30, 60, 30 y 60 cada 10 minutos por espacio |

@@ -46,6 +46,9 @@ class TelegramRepo:
             (uuid.uuid4().hex, space_id, role, beneficiary_id, _hash(token), session_id, iso(now), expires))
         return token, expires
 
+    def invite_count(self, space_id: str) -> int:
+        return self._l._one("SELECT COUNT(*) AS n FROM telegram_invites WHERE space_id=?", space_id)["n"]
+
     def invite_by_token(self, token: str) -> sqlite3.Row | None:
         return self._l._one("SELECT * FROM telegram_invites WHERE token_hash=?", _hash(token))
 

@@ -275,6 +275,8 @@ export const httpApi: Api = {
   demoCardPurchase: () => call<{ expenses: ExpenseView[] }>("POST", "/demo/card-purchase"),
   demoCollection: (req: { payer: DemoPayer; amount_minor?: number; client_request_id: string }) =>
     call<{ movement_external_id: string; collection: CollectionView; period: PeriodView }>("POST", "/demo/collection", req),
+  demoLateCollection: () =>
+    call<{ expected_collection: { label: string; expected_on: string }; period: PeriodView }>("POST", "/demo/late-collection"),
   demoCut: (inSeconds?: number) =>
     call<{ next_cut: NextCut; collection?: CollectionView }>("POST", "/demo/cut", inSeconds === undefined ? {} : { in_seconds: inSeconds }),
   decide: (approvalId: string, decision: ApprovalDecision) =>

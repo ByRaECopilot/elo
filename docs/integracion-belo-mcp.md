@@ -11,11 +11,11 @@ cuenta qué hace, qué no hace y por qué está pensado así.
 | Tema | Estado |
 |---|---|
 | Lectura real de saldo, movimientos y alcancías | Funciona y está verificada con una cuenta real |
-| Las 8 herramientas de lectura | Construidas y probadas con el MCP simulado. Contactos y direcciones de depósito piden permisos nuevos: un vínculo anterior debe **reconectarse** (ver abajo). Las 5 nuevas aún no se probaron contra belo real |
+| Las 8 herramientas de lectura | Construidas y verificadas las 8 contra belo real, en producción, el 28-nov. Contactos y direcciones de depósito piden permisos nuevos: un vínculo anterior debe **reconectarse** (ver abajo) |
 | «Tu mes con tu belo real» | Construido. En cuentas `owner` con belo vinculado, tus cobros y gastos reales alimentan el corte y «Tu mes». El corte corre en **modo propuesta**: no mueve dinero |
 | Conexión desde el navegador (OAuth) | Construida; espera a que belo habilite el dominio del sitio en su lista de redirecciones |
 | Vínculo por operador | Funciona hoy: un script en la máquina del operador completa el OAuth con un cliente en loopback |
-| Mover dinero por MCP (fase 2) | **Existe, está apagada por defecto y no se probó contra belo real.** Solo deposita el ahorro en una alcancía tuya; está construida y probada contra un adaptador falso |
+| Mover dinero por MCP (fase 2) | **Existe y está apagada: belo no concede permisos de escritura a apps de terceros** (se pidió `vaults:write` y se concedió solo `vaults:read`, 28-nov; ver [feedback-mcp-belo.md](feedback-mcp-belo.md#hallazgo-añadido-28-nov-2026-1305-la-escritura-no-se-concede-a-apps-de-terceros)), así que nunca se probó contra belo real. Solo deposita el ahorro en una alcancía tuya; está construida y probada contra un adaptador falso |
 | Dinero de la demo | Simulado, detrás del mismo puerto de lectura y operación |
 
 ## Qué se conecta
@@ -185,7 +185,7 @@ Detalles que importan:
 
 ## Mover el ahorro a una alcancía (fase 2)
 
-**Estado: construida, apagada por defecto (`VAULT_MOVES_ENABLED=0`) y no probada contra belo real.** Todo lo
+**Estado: construida, apagada por defecto (`VAULT_MOVES_ENABLED=0`) y no probada contra belo real: belo no concede permisos de escritura a apps de terceros (se pidió `vaults:write` y se concedió solo `vaults:read`, 28-nov; ver [feedback-mcp-belo.md](feedback-mcp-belo.md)).** Todo lo
 que sigue está cubierto por tests contra un adaptador falso; nadie ha movido dinero real con ella. Lo que
 belo responde de verdad (nombres de herramientas, forma de las respuestas, si el código se escribe en Elo o
 se aprueba en la app de belo) se descubre en la primera prueba, y por eso el código admite las dos

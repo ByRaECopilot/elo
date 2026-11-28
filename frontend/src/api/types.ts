@@ -93,6 +93,32 @@ export type CollectionView = {
   occurred_at: string;
   occurred_local: string;
 };
+/** Una salida que Elo propone ante un faltante. Solo texto: ninguna mueve dinero ni se ejecuta sin tu OK. */
+export type ShortfallOption = {
+  key: "use_reserve" | "ask_client_advance" | "move_cut";
+  title: string;
+  detail: string;
+  /** Mensaje listo para copiar (solo «pedirle al cliente que adelante el pago»); Elo no lo envía. */
+  draft: string | null;
+};
+/** Un pago que vence antes del próximo cobro esperado y que lo libre no alcanza a cubrir. */
+export type ShortfallNotice = {
+  key: string;
+  obligation_key: string;
+  label: string;
+  /** Fechas `YYYY-MM-DD` del día local de la persona. */
+  due_on: string;
+  collection_on: string;
+  collection_label: string;
+  payment: Money;
+  shortfall: Money;
+  /** «Ojo: te faltarían USD 480,00 para tu alquiler del día 5». */
+  headline: string;
+  detail: string;
+  /** Con datos reales de belo el aviso solo propone. */
+  proposal_mode: boolean;
+  options: ShortfallOption[];
+};
 export type PeriodView = {
   last_cut_at: string | null;
   /** Inicio del período: el último corte; sin cortes, el inicio del mes o la firma del plan (lo posterior). */
@@ -101,6 +127,8 @@ export type PeriodView = {
   collected: Money;
   next_cut: NextCut | null;
   preview: { option_key: string; moves: PlannedMove[]; buffer_reserved: Money; trimmed: boolean } | null;
+  /** Vacío mientras no haya fechas de cobro esperadas o lo libre alcance: Elo no supone nada. */
+  shortfall: ShortfallNotice[];
   month_progress: {
     month: string;
     collected_month: Money;

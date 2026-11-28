@@ -44,6 +44,16 @@ class Outbox:
         self._record(space_id, link["id"], kind, subject_id, message_id, None)
         return message_id
 
+    async def send_unrecorded(self, link: sqlite3.Row, kind: str, text: str) -> bool:
+        """Envía un aviso que no tiene tipo en `notifications` (su CHECK fija los tipos del registro): se intenta una vez,
+        el fallo queda en el log con su tipo y nunca lanza. True = se entregó a Telegram."""
+        try:
+            await self._transport.send_message(link["chat_id"], text, None)
+        except Exception as exc:
+            log.warning("telegram_send_failed kind=%s type=%s", kind, type(exc).__name__)
+            return False
+        return True
+
     async def close_approval(self, space_id: str, notice: ApprovalNotice | None) -> None:
         """Edita el mensaje de la aprobación con su resultado, una sola vez (lo pida la web, el bot o el reloj)."""
         if notice is None or notice.state == "open":

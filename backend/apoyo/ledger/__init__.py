@@ -120,13 +120,14 @@ class Ledger:
         return self._one("SELECT * FROM spaces WHERE id=?", space_id)
 
     def active_space_ids(self, since: datetime) -> list[str]:
-        """Espacios `owner` (siempre) y los demo con actividad desde `since`."""
+        """Espacios `owner` (siempre) y los demo con trabajo en curso desde `since`: intenciones recientes o un corte de
+        demo pendiente. Haber sido creado o sembrado no cuenta: el uso de la sesión lo aporta `SessionActivity`."""
         rows = self._all(
-            "SELECT DISTINCT s.id FROM spaces s WHERE s.kind='owner' OR s.created_at >= ? OR EXISTS "
+            "SELECT DISTINCT s.id FROM spaces s WHERE s.kind='owner' OR EXISTS "
             "(SELECT 1 FROM intents i WHERE i.space_id=s.id AND i.created_at >= ?) "
-            "OR EXISTS (SELECT 1 FROM observed_movements m WHERE m.space_id=s.id AND m.observed_at >= ?) "
-            "OR EXISTS (SELECT 1 FROM demo_cut_requests d WHERE d.space_id=s.id AND d.created_at >= ?)",
-            iso(since), iso(since), iso(since), iso(since))
+            "OR EXISTS (SELECT 1 FROM demo_cut_requests d WHERE d.space_id=s.id AND d.scheduled_for >= ? AND NOT EXISTS "
+            "(SELECT 1 FROM cut_runs c WHERE c.space_id=d.space_id AND c.scheduled_for=d.scheduled_for))",
+            iso(since), iso(since))
         return [r["id"] for r in rows]
 
     def create_session(self, *, sid_hash: str, space_id: str, csrf_hash: str, now: datetime, expires: datetime) -> None:
@@ -568,6 +569,11 @@ class Ledger:
             return None
         return ApprovalView(a["decision"], parse_iso(a["expires_at"]),
                             parse_iso(a["decided_at"]) if a["decided_at"] else None)
+
+    def reserved_minor(self, space_id: str, now: datetime) -> int:
+        """USD ya comprometidos y todavía dentro de la cuenta: intenciones en cola, propuestas, esperando OK o sin resultado."""
+        return sum(r["amount_minor"] for r in self.intents_with_status(space_id, now)
+                   if r["status"] in ("queued", "proposed", "pending_approval", "unknown"))
 
     def covered_obligations(self, space_id: str, now: datetime) -> frozenset[tuple[str, str]]:
         """Pares (obligation_key, obligation_month) de las intenciones que cuentan (queued/pending/unknown/executed)."""

@@ -60,8 +60,11 @@ type Store = {
   collecting: DemoPayer | null;
   schedulingCut: boolean;
   cardPurchasing: boolean;
+  lateCollecting: boolean;
   collect: (payer: DemoPayer) => Promise<void>;
   cardPurchase: () => Promise<void>;
+  /** Demo: el cobro esperado pasa a llegar unos días después del próximo pago, y Elo avisa del faltante. */
+  lateCollection: () => Promise<void>;
   /** Corrige la categoría o el detalle de un gasto. Devuelve si quedó guardado. */
   labelExpense: (id: string, body: { category?: ExpenseCategory; note?: string | null }) => Promise<boolean>;
   scheduleCut: (seconds: number) => Promise<void>;
@@ -113,6 +116,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [collecting, setCollecting] = useState<DemoPayer | null>(null);
   const [schedulingCut, setSchedulingCut] = useState(false);
   const [cardPurchasing, setCardPurchasing] = useState(false);
+  const [lateCollecting, setLateCollecting] = useState(false);
   const [online, setOnline] = useState(() => navigator.onLine);
   const [sessionLost, setSessionLost] = useState(false);
   const [decisions, setDecisions] = useState<Record<string, DecisionUi>>({});
@@ -340,6 +344,28 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     [collecting, applyPeriod, refreshState, refreshMonth, toast, toastCollection],
   );
 
+  const lateCollection = useCallback(async () => {
+    if (lateCollecting) return;
+    setLateCollecting(true);
+    try {
+      const r = await api.demoLateCollection();
+      applyPeriod(r.period);
+      toast(
+        r.period.shortfall.length > 0
+          ? "Tu cobro esperado se atrasó. Mira el aviso del Panel."
+          : "Tu cobro esperado se atrasó, pero lo que tienes alcanza para tus pagos.",
+      );
+    } catch (e) {
+      toast(
+        e instanceof ApiError && e.code === "NO_PAYMENT_AHEAD"
+          ? "No hay un pago próximo al que atrasarle el cobro."
+          : "No pude simular el atraso. No se movió nada de tu dinero.",
+      );
+    } finally {
+      setLateCollecting(false);
+    }
+  }, [lateCollecting, applyPeriod, toast]);
+
   const cardPurchase = useCallback(async () => {
     if (cardPurchasing) return;
     setCardPurchasing(true);
@@ -490,8 +516,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       collecting,
       schedulingCut,
       cardPurchasing,
+      lateCollecting,
       collect,
       cardPurchase,
+      lateCollection,
       labelExpense,
       scheduleCut,
       restart,
@@ -528,8 +556,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       collecting,
       schedulingCut,
       cardPurchasing,
+      lateCollecting,
       collect,
       cardPurchase,
+      lateCollection,
       labelExpense,
       scheduleCut,
       restart,

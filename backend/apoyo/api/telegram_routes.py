@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 from fastapi import APIRouter, Depends, Request
 
 from apoyo.domain import parse_iso
-from apoyo.domain.ports import TelegramDisabled
+from apoyo.domain.ports import InviteLimitReached, TelegramDisabled
 
 from .deps import ApiError, SessionCtx, container_of, require_session_csrf
 
@@ -44,6 +44,8 @@ def _issue(request: Request, ctx: SessionCtx, *, role: str, beneficiary_id: str 
     try:
         url, expires_at = c.invites.issue(ctx.space_id, role=role, beneficiary_id=beneficiary_id,
                                           session_id=ctx.session_id)
+    except InviteLimitReached:
+        raise ApiError(429, "INVITE_LIMIT", "Llegaste al tope de invitaciones de este espacio.") from None
     except TelegramDisabled:
         raise ApiError(409, "TELEGRAM_DISABLED", "Telegram no está activo en este momento.") from None
     return _invite_json(c, ctx.space_id, url, expires_at)

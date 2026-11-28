@@ -108,3 +108,17 @@ class TelegramNotifier:
                                          texts.expense_question(row), texts.category_buttons(row["movement_id"]))
 
         await self._safe("expenses_recorded", work)
+
+    # ------------------------------------------------------------------ faltante antes de un pago
+    async def shortfall_warned(self, space_id: str, text: str) -> bool:
+        """Aviso de faltante a la dueña. True si hay chat vinculado y se intentó (el envío no se reintenta); False sin
+        chat: el aviso queda pendiente hasta que lo haya."""
+        try:
+            owner = self._repo.owner_link(space_id)
+            if owner is None:
+                return False
+            await self._out.send_unrecorded(owner, "shortfall_notice", text)
+            return True
+        except Exception as exc:
+            log.warning("telegram_notify_failed event=shortfall_warned type=%s", type(exc).__name__)
+            return False

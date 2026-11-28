@@ -93,6 +93,8 @@ class Settings:
     llm_choose_timeout_s: float = 8.0
     llm_daily_call_cap: int = 2000
     llm_space_daily_call_cap: int = 40
+    llm_demo_ip_daily_call_cap: int = 30         # por IP que creó los espacios demo: crear más espacios no da más cupo
+    llm_owner_reserve: int = 500                 # parte del cupo global que solo pueden gastar los espacios `owner`
 
     # Telegram (api-contract §5.1). El token y el secreto del webhook no salen nunca en repr ni en logs.
     telegram_mode: str = "off"
@@ -101,6 +103,7 @@ class Settings:
     telegram_bot_username: str | None = None
     public_base_url: str = ""
     telegram_text_rate_per_hour: int = 10        # borradores por chat y hora
+    telegram_invites_per_demo_space: int = 10    # invitaciones de Telegram que puede emitir un espacio demo en total
     telegram_max_update_bytes: int = 16 * 1024
     telegram_poll_timeout_s: int = 25
 
@@ -134,7 +137,21 @@ class Settings:
     # Abuso de la demo. 300 sesiones/hora por IP: en un evento (hackathon) muchos jurados salen por la misma IP
     # y con 60 los últimos recibían 429 al abrir la demo. Configurable con SESSION_RATE_PER_HOUR.
     session_rate_per_hour: int = 300
+    # Reiniciar la demo con una sesión válida tiene su propio tope por IP (RESET_RATE_PER_HOUR): reusar la cookie no
+    # evade el límite de altas.
+    reset_rate_per_hour: int = 20
     demo_rate_per_10min: int = 30
+
+    # Aviso de faltante: cuántos días antes del vencimiento avisa el scheduler por Telegram (SHORTFALL_NOTICE_DAYS) y
+    # dónde guarda las fechas de cobro esperadas y los avisos ya enviados. «:memory:» = sin persistencia (tests).
+    shortfall_notice_days: int = 3
+    shortfall_db_path: str = ":memory:"
+
+    # Sesiones revocadas (cierre de sesión y reinicio): archivo propio, fuera de la huella del registro.
+    session_revocations_db_path: str = ":memory:"
+
+    # Token de operador para el detalle de /api/v1/health (HEALTH_TOKEN). Vacío = el detalle solo se ve desde localhost.
+    health_token: str = field(default="", repr=False)
 
     policy_version: str = "2026-11-28.1"
 
@@ -199,6 +216,10 @@ class Settings:
             llm_model=env.get("LLM_MODEL", "").strip() or "deepseek-chat",
             llm_base_url=env.get("LLM_BASE_URL", "").strip() or "https://api.deepseek.com",
             session_rate_per_hour=_env_int("SESSION_RATE_PER_HOUR", 300),
+            health_token=env.get("HEALTH_TOKEN", "").strip(),
+            reset_rate_per_hour=_env_int("RESET_RATE_PER_HOUR", 20),
+            session_revocations_db_path=env.get("APOYO_SESSION_REVOCATIONS_DB_PATH",
+                                                f"{data_dir}/session_revocations.sqlite"),
             telegram_mode=env.get("TELEGRAM_MODE", "off").strip().lower() or "off",
             telegram_bot_token=env.get("TELEGRAM_BOT_TOKEN", "").strip(),
             telegram_webhook_secret=env.get("TELEGRAM_WEBHOOK_SECRET", "").strip(),
@@ -218,6 +239,8 @@ class Settings:
             vault_daily_cap_minor=_env_money_minor("VAULT_DAILY_CAP", 0),
             vault_monthly_cap_minor=_env_money_minor("VAULT_MONTHLY_CAP", 0),
             vault_code_window_minutes=_env_int("VAULT_MOVE_CODE_WINDOW_MIN", 10),
+            shortfall_notice_days=_env_int("SHORTFALL_NOTICE_DAYS", 3),
+            shortfall_db_path=env.get("APOYO_SHORTFALL_DB_PATH", f"{data_dir}/shortfall.sqlite"),
             ars_static_fallback_rate=DEFAULT_ARS_STATIC_RATE if _env_bool("PRICE_STATIC_FALLBACK", True) else None,
         )
         settings.validate_for_startup()

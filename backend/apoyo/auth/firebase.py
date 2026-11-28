@@ -7,6 +7,7 @@ Se valida: firma, `exp`/`iat`, `aud` = projectId, `iss` = https://securetoken.go
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -25,6 +26,7 @@ _MAX_AGE = re.compile(r"max-age=(\d+)")
 _DEFAULT_TTL = 3600
 _MAX_TOKEN_CHARS = 4096
 _LEEWAY_S = 10
+MIN_REFETCH_S = 60.0       # mínimo entre dos descargas de certificados, haya salido bien o mal
 
 # (certificados por kid, segundos de vigencia): lo devuelve el transporte; las pruebas inyectan uno sin red
 CertFetcher = Callable[[], Awaitable[tuple[dict[str, str], int]]]
@@ -45,9 +47,25 @@ class FirebaseVerifier:
         self._fetch, self._mono = fetch, monotonic
         self._keys: dict[str, object] = {}
         self._expires = 0.0
+        self._last_fetch: float | None = None
+        self._lock = asyncio.Lock()
 
-    async def _public_key(self, kid: str, *, refresh: bool = False):
-        if refresh or self._mono() >= self._expires or kid not in self._keys:
+    def _needs_certs(self, kid: str) -> bool:
+        return self._mono() >= self._expires or kid not in self._keys
+
+    async def _refresh(self, kid: str) -> None:
+        """Descarga los certificados si hacen falta y no se descargaron hace menos de `MIN_REFETCH_S`: un `kid`
+        inventado no obliga a ir a Google en cada intento. Si hay que esperar y la caché está vacía, no hay con qué
+        verificar y se responde «indisponible»."""
+        async with self._lock:
+            if not self._needs_certs(kid):
+                return
+            now = self._mono()
+            if self._last_fetch is not None and now - self._last_fetch < MIN_REFETCH_S:
+                if not self._keys:
+                    raise AuthUnavailable("certificados de Google inalcanzables")
+                return
+            self._last_fetch = now
             try:
                 certs, ttl = await self._fetch()
             except Exception as exc:
@@ -55,6 +73,10 @@ class FirebaseVerifier:
                 raise AuthUnavailable("certificados de Google inalcanzables") from exc
             self._keys = {k: load_pem_x509_certificate(pem.encode()).public_key() for k, pem in certs.items()}
             self._expires = self._mono() + ttl
+
+    async def _public_key(self, kid: str):
+        if self._needs_certs(kid):
+            await self._refresh(kid)
         key = self._keys.get(kid)
         if key is None:
             raise InvalidToken("kid desconocido")

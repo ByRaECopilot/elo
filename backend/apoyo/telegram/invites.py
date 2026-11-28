@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Literal
 
 from apoyo.config import Settings
-from apoyo.domain.ports import TelegramDisabled, TelegramStatus
+from apoyo.domain.ports import InviteLimitReached, TelegramDisabled, TelegramStatus
 from apoyo.domain.types import NotFound
 from apoyo.ledger import Ledger
 
@@ -31,6 +31,10 @@ class TelegramInviteIssuer:
               session_id: str) -> tuple[str, str]:
         if self._settings.telegram_mode == "off" or not self._identity.username:
             raise TelegramDisabled("telegram apagado")
+        space = self._ledger.space(space_id)
+        if (space is not None and space["kind"] == "demo"
+                and self._ledger.telegram.invite_count(space_id) >= self._settings.telegram_invites_per_demo_space):
+            raise InviteLimitReached("tope de invitaciones del espacio demo")
         if role == "beneficiary":
             b = self._ledger.beneficiary(beneficiary_id) if beneficiary_id else None
             if b is None or b["space_id"] != space_id:

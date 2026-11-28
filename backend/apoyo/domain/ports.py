@@ -26,6 +26,10 @@ class TelegramDisabled(Exception):
     """TELEGRAM_MODE=off: no hay links que emitir. La API lo traduce a 409 TELEGRAM_DISABLED."""
 
 
+class InviteLimitReached(TelegramDisabled):
+    """El espacio ya emitió todas las invitaciones que se le permiten: no se emite otra. La API lo traduce a 429."""
+
+
 @dataclass(frozen=True)
 class TelegramStatus:
     mode: TelegramMode
@@ -61,6 +65,8 @@ class Notifier(Protocol):
     async def verification_changed(self, space_id: str, destination_id: str) -> None: ...
     async def verification_requested(self, space_id: str, destination_id: str) -> None: ...
     async def expenses_recorded(self, space_id: str, movement_ids: list[str]) -> None: ...
+    async def shortfall_warned(self, space_id: str, text: str) -> bool: ...
+    # True = el aviso se intentó enviar a un chat vinculado (con o sin éxito: no se repite); False = no hay chat
 
 
 class ExpenseDesk(Protocol):
@@ -101,3 +107,6 @@ class NullNotifier:
     async def verification_changed(self, space_id: str, destination_id: str) -> None: ...
     async def verification_requested(self, space_id: str, destination_id: str) -> None: ...
     async def expenses_recorded(self, space_id: str, movement_ids: list[str]) -> None: ...
+
+    async def shortfall_warned(self, space_id: str, text: str) -> bool:
+        return False

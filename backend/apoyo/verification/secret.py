@@ -63,9 +63,27 @@ async def verify_secret_async(word: str, stored: SecretHash) -> bool:
     return await asyncio.to_thread(verify_secret, word, stored)
 
 
+# Palabras que cualquiera prueba primero (normalizadas: sin tildes ni espacios). Con 3 intentos por ronda bastan para
+# adivinar «1234» o «hola».
+COMMON_WORDS = frozenset({
+    "abcd", "abcde", "abcdef", "abcdefg", "abcdefgh", "qwer", "qwert", "qwerty", "qwertyuiop", "asdf", "asdfg",
+    "asdfgh", "zxcv", "zxcvbn", "hola", "holaa", "hello", "test", "prueba", "clave", "pass", "password", "passw0rd",
+    "contrasena", "secreto", "secret", "palabra", "palabrasecreta", "admin", "root", "user", "usuario", "login",
+    "casa", "amor", "familia", "dinero", "belo", "elo", "lucia", "mama", "papa",
+})
+
+
+def _is_trivial(compact: str) -> bool:
+    """Sin 4 letras de verdad (solo dígitos, «ab12»), un solo carácter repetido o una palabra de la lista corta."""
+    letters = sum(ch.isalpha() for ch in compact)
+    return letters < MIN_LEN or len(set(compact)) == 1 or compact in COMMON_WORDS
+
+
 def secret_problems(word: str, beneficiary_name: str) -> list[str]:
-    """Códigos `details.code` de api-contract §4.3: 4..64 caracteres normalizados y distinta del nombre."""
+    """Códigos `details.code` de api-contract §4.3: 4..64 caracteres normalizados, con al menos 4 letras, ni triviales
+    (solo dígitos, repetidas, lista de palabras comunes) ni iguales al nombre."""
     norm = normalize_secret(word)
-    if not MIN_LEN <= len(norm) <= MAX_LEN or norm == normalize_secret(beneficiary_name):
+    if (not MIN_LEN <= len(norm) <= MAX_LEN or norm == normalize_secret(beneficiary_name)
+            or _is_trivial(norm.replace(" ", ""))):
         return ["SECRET_TOO_WEAK"]
     return []

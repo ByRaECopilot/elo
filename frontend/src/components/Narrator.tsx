@@ -1,4 +1,4 @@
-import { Banknote, CreditCard, RotateCcw, Scissors, Users } from "lucide-react";
+import { Banknote, CreditCard, Hourglass, RotateCcw, Scissors, Users } from "lucide-react";
 import { useStore } from "../store/AppStore";
 import { Button } from "./Button";
 import { useAuth } from "../auth/AuthContext";
@@ -50,7 +50,8 @@ export function GuideStrip() {
 /** Tarjeta del Panel: el guion en 4 pasos y los controles de la demo (cobros, corte y reinicio). */
 export function DemoGuide() {
   const step = useGuideStep();
-  const { collecting, collect, schedulingCut, scheduleCut, revealing, period, cardPurchasing, cardPurchase } = useStore();
+  const { collecting, collect, schedulingCut, scheduleCut, revealing, period, cardPurchasing, cardPurchase, lateCollecting, lateCollection } =
+    useStore();
   const { requestRestart } = useDemoActions();
   const { kind } = useAuth();
   const cutScheduled = period?.next_cut?.trigger === "demo";
@@ -136,6 +137,17 @@ export function DemoGuide() {
         onClick={() => void cardPurchase()}
       >
         Simular compra con la tarjeta
+      </Button>
+      <Button
+        compact
+        className="mt-2"
+        icon={<Hourglass size={16} aria-hidden />}
+        loading={lateCollecting}
+        loadingText="Atrasando…"
+        disabled={lateCollecting}
+        onClick={() => void lateCollection()}
+      >
+        Simular cobro atrasado
       </Button>
       {kind !== "owner" && (
         <Button variant="ghost" compact className="mt-2" icon={<RotateCcw size={16} aria-hidden />} onClick={requestRestart}>

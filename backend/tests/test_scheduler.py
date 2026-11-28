@@ -140,3 +140,29 @@ def test_la_app_inyecta_el_sondeo_de_movimientos_solo_con_la_funcion_prendida(se
                           vault_monthly_cap_minor=3_000)
     container, on = build_container(on_settings, clock=clock, prices=prices)
     assert [j.__name__ for j in on._jobs] == ["poll_open"] and on._jobs[0].__self__ is container.vault_moves
+
+
+# ---------------------------------------------------------------- pentest 2026-11-28 · A-1: solo se recorre lo que se usa
+async def test_un_espacio_demo_recien_creado_y_sin_uso_no_entra_al_recorrido(settings, clock, prices):
+    c = make(settings, clock, prices)
+    owner = await new_space(c, kind="owner")
+    demo = await new_space(c)                                          # sembrado, pero nadie abrió su sesión
+    sched = Scheduler(c.pipeline, c.ledger, settings, clock, activity=c.activity)
+    assert owner in c.ledger.active_space_ids(clock()) and demo not in c.ledger.active_space_ids(clock())
+    assert await sched.tick() == 1                                     # solo el owner
+    c.activity.touch(demo, clock())                                    # una petición con su sesión
+    assert await sched.tick() == 2
+    clock.advance(minutes=46)                                          # nadie lo usa más: sale del recorrido
+    assert await sched.tick() == 1
+
+
+def test_una_peticion_con_sesion_marca_el_espacio_como_activo(app, api, clock):
+    sid = api.get("/session").json()["space_id"]
+    api.get("/state")
+    assert sid in app.state.container.activity.recent(clock() - timedelta(minutes=1))
+    assert run_scheduler_count(app) == 1
+
+
+def run_scheduler_count(app) -> int:
+    import asyncio
+    return asyncio.run(app.state.scheduler.tick())

@@ -16,4 +16,4 @@ EXPOSE 8000
 # IP real del cliente (rate limit): solo se confía en X-Forwarded-For de la subred interna del compose
 # (172.28.0.0/24, fija en docker-compose.yml). El backend no publica puertos: solo Caddy llega ahí.
 # Un solo worker: los topes de rate/LLM y el scheduler viven en memoria del proceso.
-CMD ["uvicorn", "apoyo.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers", "--forwarded-allow-ips", "172.28.0.0/24"]
+CMD ["uvicorn", "apoyo.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers", "--forwarded-allow-ips", "172.28.0.0/24", "--no-server-header"]
