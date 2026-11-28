@@ -1,0 +1,60 @@
+import type { MonthInSimple, YieldView } from "../api/types";
+
+/**
+ * Tu mes, en simple: entró − pagos − apoyo − guardado − reserva = libre. Todo texto de dinero es `Money.display`
+ * tal cual lo manda la API; `free` puede ser negativo y entonces `free_label` cambia de tono.
+ */
+export function MonthSimple({ month, title = "Tu mes, en simple" }: { month: MonthInSimple; title?: string }) {
+  const used = month.free.amount_minor < 0;
+  return (
+    <div>
+      <h2 className="t-h3">{title}</h2>
+      <ul className="mt-3 divide-y divide-border">
+        {month.lines.map((l) => (
+          <li key={l.key} className="flex items-baseline justify-between gap-3 py-2 t-body">
+            <span className="min-w-0">{l.label}</span>
+            <span className="money shrink-0 font-semibold">
+              <span aria-hidden className="mr-1.5 text-muted">
+                {l.sign === "+" ? "+" : "−"}
+              </span>
+              <span className="sr-only">{l.sign === "+" ? "más " : "menos "}</span>
+              {l.amount.display}
+            </span>
+          </li>
+        ))}
+      </ul>
+      <div
+        className={`mt-2 flex items-baseline justify-between gap-3 rounded-md px-3 py-3 ${
+          used ? "bg-visto-bg text-visto" : "bg-auto-bg text-auto"
+        }`}
+      >
+        <span className="t-h3">
+          <span aria-hidden className="mr-1.5">
+            =
+          </span>
+          {month.free_label}
+        </span>
+        <span className="money t-amount-lg text-text">{month.free.display}</span>
+      </div>
+    </div>
+  );
+}
+
+/** El rendimiento va aparte de la cuenta del mes y siempre rotulado como simulado. */
+export function YieldBlock({ y, className = "" }: { y: YieldView; className?: string }) {
+  return (
+    <div className={`rounded-md border border-border bg-surface-2 p-3 ${className}`}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="t-small font-semibold">Rendimiento de este mes</span>
+        {y.simulated && (
+          <span className="inline-flex h-6 items-center rounded-full border border-border-strong px-2 t-caption font-semibold text-muted">
+            Simulado
+          </span>
+        )}
+      </div>
+      <div className="money t-amount-lg">{y.amount.display}</div>
+      <p className="t-caption text-muted">{y.label}</p>
+      <p className="t-caption text-muted">No está garantizado y no entra en la cuenta de tu mes.</p>
+    </div>
+  );
+}

@@ -1,0 +1,28 @@
+{$DEMO_DOMAIN:localhost} {
+	encode gzip
+
+	header {
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Frame-Options DENY
+	}
+	# HSTS solo en conexiones HTTPS (nunca sobre HTTP plano).
+	@https protocol https
+	header @https Strict-Transport-Security "max-age=31536000"
+
+	# El webhook de Telegram va ANTES de /api/* y sin tope: un 413 de Caddy haría que Telegram reintente el mismo
+	# update sin fin. La app autentica el secreto del encabezado y descarta (200) lo que pase de 16 KB.
+	handle /api/telegram/webhook {
+		reverse_proxy backend:8000
+	}
+	handle /api/* {
+		# Tope 16 KB; Caddy lo aplica también a cuerpos chunked (sin Content-Length).
+		request_body {
+			max_size 16KB
+		}
+		reverse_proxy backend:8000
+	}
+	handle {
+		reverse_proxy frontend:80
+	}
+}

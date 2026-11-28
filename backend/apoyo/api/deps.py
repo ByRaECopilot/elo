@@ -1,0 +1,181 @@
+"""Contenedor inyectado a la API, sesión/CSRF y límite de uso. La API no construye ni importa el ejecutor."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import hmac
+import secrets
+import time
+from collections import defaultdict, deque
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any, Literal, Protocol
+
+from fastapi import Request, Response
+
+from apoyo.auth import IdentityVerifier
+from apoyo.belo import BeloReader, DemoControls
+from apoyo.belo.mcp_link import BeloLink
+from apoyo.config import Settings
+from apoyo.domain import parse_iso
+from apoyo.domain.ports import (
+    ApprovalDecider,
+    InviteIssuer,
+    Notifier,
+    NullInviteIssuer,
+    NullNotifier,
+    NullVerifier,
+    Verifier,
+)
+from apoyo.expenses import ExpenseService
+from apoyo.guardian import Guardian
+from apoyo.ledger import Ledger, sha256
+from apoyo.pipeline import Pipeline
+from apoyo.prices import PriceFeed
+from apoyo.verification import VerificationService
+
+
+class UpdateHandler(Protocol):
+    """Quien recibe los updates del webhook (el bot); la API no sabe más de él."""
+
+    async def handle_update(self, update: dict) -> None: ...
+
+
+class Lifecycle(Protocol):
+    def start(self) -> None: ...
+    async def stop(self) -> None: ...
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, code: str, message: str, details: list[dict] | None = None,
+                 headers: dict[str, str] | None = None) -> None:
+        super().__init__(code)
+        self.status, self.code, self.message, self.details, self.headers = status, code, message, details, headers
+
+
+class RateLimiter:
+    """Ventana deslizante en memoria (válido con 1 worker)."""
+
+    def __init__(self, clock: Callable[[], float] | None = None) -> None:
+        self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._clock = clock or time.monotonic
+
+    def hit(self, key: str, limit: int, window_s: int) -> None:
+        now = self._clock()
+        q = self._hits[key]
+        while q and now - q[0] > window_s:
+            q.popleft()
+        if len(q) >= limit:
+            retry = max(1, int(window_s - (now - q[0])))
+            raise ApiError(429, "RATE_LIMITED", "Demasiados intentos; espera un momento.",
+                           headers={"Retry-After": str(retry)})
+        q.append(now)
+
+
+@dataclass
+class Container:
+    settings: Settings
+    ledger: Ledger
+    reader: BeloReader
+    controls: DemoControls | None
+    prices: PriceFeed
+    guardian: Guardian
+    pipeline: Pipeline
+    clock: Callable[[], datetime]
+    seed_space: Callable[[str], Awaitable[None]]
+    draft_mandate: Callable[[str, str | None], Awaitable[Any]]
+    llm_status: Callable[[], Literal["ok", "degraded", "disabled"]]
+    decider: ApprovalDecider
+    verification: VerificationService
+    limiter: RateLimiter = field(default_factory=RateLimiter)
+    invites: InviteIssuer = field(default_factory=NullInviteIssuer)
+    verifier: Verifier = field(default_factory=NullVerifier)
+    notifier: Notifier = field(default_factory=NullNotifier)
+    telegram_updates: UpdateHandler | None = None
+    telegram_health: Callable[[], Literal["off", "ok", "error"]] = lambda: "off"
+    llm_model: Callable[[], str] | None = None      # el modelo que respondió la última llamada
+    telegram_runtime: Lifecycle | None = None
+    expenses: ExpenseService | None = None
+    identity: IdentityVerifier | None = None        # F-17: None = inicio de sesión apagado (solo demo)
+    seed_owner_space: Callable[[str], Awaitable[None]] | None = None
+    belo_link: BeloLink | None = None               # None = conexión con belo apagada (sin BELO_TOKEN_KEY)
+    auth_lock: asyncio.Lock = field(default_factory=asyncio.Lock)   # alta de espacios propios, de a uno
+
+    @property
+    def cookie_name(self) -> str:
+        return "__Host-apoyo_sid" if self.settings.cookie_secure else "apoyo_sid"
+
+    def csrf_for(self, session_token: str) -> str:
+        """El token CSRF se deriva del de sesión: se puede devolver en `GET /session` sin guardarlo."""
+        return hmac.new(self.settings.session_salt.encode(), f"csrf:{session_token}".encode(),
+                        hashlib.sha256).hexdigest()
+
+
+def open_session(c: Container, response: Response, space_id: str) -> str:
+    """Emite la cookie de sesión del espacio y devuelve su token CSRF (mismo mecanismo para la demo y las cuentas)."""
+    now = c.clock()
+    token = secrets.token_urlsafe(32)
+    csrf = c.csrf_for(token)
+    c.ledger.create_session(sid_hash=sha256(token), space_id=space_id, csrf_hash=sha256(csrf), now=now,
+                            expires=now + timedelta(seconds=c.settings.session_ttl_seconds))
+    response.set_cookie(c.cookie_name, token, max_age=c.settings.session_ttl_seconds, path="/",
+                        secure=c.settings.cookie_secure, httponly=True, samesite="strict")
+    return csrf
+
+
+@dataclass(frozen=True)
+class SessionCtx:
+    space_id: str
+    session_id: str
+    token: str
+
+
+def container_of(request: Request) -> Container:
+    return request.app.state.container
+
+
+def _check_origin(request: Request, c: Container) -> None:
+    origin = request.headers.get("origin")
+    if origin is None:
+        ref = request.headers.get("referer")
+        if ref:
+            parts = ref.split("/", 3)
+            origin = "/".join(parts[:3]) if len(parts) >= 3 else None
+    if origin is None or origin not in c.settings.public_origins:
+        raise ApiError(403, "CSRF_FAILED", "Origen no permitido.")
+
+
+def require_origin(request: Request) -> None:
+    _check_origin(request, container_of(request))
+
+
+def optional_session(request: Request) -> SessionCtx | None:
+    c = container_of(request)
+    token = request.cookies.get(c.cookie_name)
+    if not token:
+        return None
+    row = c.ledger.get_session(sha256(token))
+    if row is None or c.clock() > parse_iso(row["expires_at"]):
+        return None
+    return SessionCtx(row["space_id"], row["id"], token)
+
+
+def require_session(request: Request) -> SessionCtx:
+    ctx = optional_session(request)
+    if ctx is None:
+        raise ApiError(401, "NO_SESSION", "Tu sesión no existe o caducó.")
+    return ctx
+
+
+def require_session_csrf(request: Request) -> SessionCtx:
+    """Todo POST: sesión + Origin válido + `X-CSRF-Token` (comparación en tiempo constante)."""
+    c = container_of(request)
+    ctx = require_session(request)
+    _check_origin(request, c)
+    sent = request.headers.get("x-csrf-token", "")
+    row = c.ledger.get_session(ctx.session_id)
+    if not sent or not hmac.compare_digest(sha256(sent), row["csrf_hash"]):
+        raise ApiError(403, "CSRF_FAILED", "Falta o no coincide el token CSRF.")
+    return ctx

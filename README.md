@@ -1,0 +1,197 @@
+# Elo — El agente que administra tu belo
+
+Elo es un agente que reparte lo que cobras en belo según un plan que firmas una sola vez.
+Cada corte paga tus cuentas, apoya a tu familia, aparta tu reserva y ahorra lo que sobra.
+Cuando algo pasa el límite que fijaste, Elo no lo mueve sin ti: te avisa por Telegram.
+
+**Tú decides.**
+
+Proyecto para el reto «Banca agéntica» de belo (Hackathon 30X).
+
+## Demo
+
+- **App:** https://elo.raulvergara.com → botón **«Entrar a la demo de Lucía»**.
+  Cada visitante recibe su propio espacio aislado, con Lucía ya sembrada y datos simulados: lo que hagas
+  no afecta a nadie más.
+- **Bot de Telegram:** [@EloAgent_bot](https://t.me/EloAgent_bot), en producción con webhook. Se vincula
+  desde la tarjeta «Conectar Telegram» del Panel (link de invitación o QR).
+- También puedes entrar con tu cuenta (Google o correo y contraseña, vía Firebase Auth): tu espacio nace
+  vacío, sin Lucía.
+
+## El problema
+
+Lucía es argentina, trabaja como freelance en Lima y cobra en dólares en belo. Cada mes hace lo mismo a
+mano: paga sus cuentas, le manda algo a su mamá, aparta una reserva y, si sobra, ahorra. Casi siempre algo
+se le olvida, o el dinero se va antes de tiempo.
+
+## La solución
+
+1. **Plan firmado una vez.** Lucía cuenta su plan en lenguaje natural («Cuéntame tu plan», o escribiéndole
+   al bot) y Elo arma un borrador: sus pagos, a quién apoya, su reserva, su ahorro, los topes y el día y la
+   hora de cada corte. Ella lo revisa y lo firma en el panel. Elo nunca firma por ella.
+2. **Reparto en cortes.** En cada corte, Elo reparte lo cobrado en orden: **pagos → familia → reserva →
+   ahorro**. El ahorro se aparta para su meta; la reserva se queda en su cuenta para imprevistos. En la
+   demo, «Simular corte en 10 s» lo muestra en vivo.
+3. **Aviso con Aprobar / No enviar.** Si un envío pasa el umbral que ella fijó, queda en espera: el bot le
+   manda el aviso con dos botones, **Aprobar** y **No enviar**, y también puede decidir desde la web. Si
+   nadie decide a tiempo, la aprobación vence y no se mueve nada.
+4. **Palabra secreta del destinatario.** Cada cuenta nueva de un familiar queda retenida hasta que el
+   destinatario confirma, por Telegram, la palabra que acordaron por llamada. Así nadie desvía el apoyo
+   cambiando una cuenta. La palabra se guarda solo como hash (scrypt) y nunca llega al modelo de lenguaje.
+5. **«Tu mes, en simple».** Cuánto entró, a dónde fue y cuánto le queda libre. Sus compras con la tarjeta
+   de belo aparecen solas, categorizadas por el agente; si una no se reconoce, Elo pregunta.
+
+Comandos del bot para quien usa el espacio: `/plan`, `/corte`, `/mes` y `/ayuda`.
+
+## Cómo es agéntico y seguro
+
+Elo separa dos trabajos que no deben mezclarse:
+
+- **El LLM interpreta.** Convierte el texto libre en un borrador de plan, clasifica los mensajes del bot,
+  categoriza gastos y redacta explicaciones. Su salida se valida contra un esquema; nunca recibe ni
+  devuelve ids de destinos, y no ajusta montos.
+- **Un guardián determinista decide el dinero.** El planificador es código puro (sin E/S, sin reloj, sin
+  `float`) que calcula montos y orden. Antes de cada movimiento, la política evalúa todas las reglas y se
+  queda con el peor resultado (`blocked` > `needs_approval` > `auto`): destino registrado y verificado,
+  tope por movimiento, tope mensual de apoyo sobre el ingreso, saldo suficiente después de los pagos
+  propios, cotización disponible, umbral de aprobación, pausa del agente y **kill switch** global.
+- **Dinero exacto.** Montos en enteros de unidad mínima y cotizaciones en `Decimal`; **nunca `float`**.
+  Los montos que llegan de belo se leen como `Decimal` desde el JSON. El frontend no formatea ni redondea
+  dinero: pinta lo que manda el backend.
+- **Defensas de la web.** Cookie de sesión, CSRF por encabezado y verificación de `Origin`, cuerpos de
+  hasta 16 KB, límites de frecuencia y un 404 (nunca 403) para recursos de otro espacio.
+
+Si el LLM no está disponible, la app sigue funcionando: el bot cae a reglas sin red y el reparto no
+depende del modelo.
+
+## Integración con belo (MCP)
+
+Lo que funciona hoy y lo que no, sin adornos:
+
+- **Lectura real.** Elo se conecta por OAuth (PKCE y registro dinámico de cliente) al MCP de belo en
+  `https://b2b.belo.app/mcp`, en **solo lectura**: saldos (`belo_get_balances`), movimientos
+  (`belo_list_transactions`) y alcancías (`belo_list_vaults`). La lista de herramientas está cerrada en el
+  código. La lectura real se verificó en producción el 28 de noviembre a las 09:31 con la cuenta del
+  autor; se ve en la tarjeta «Tu belo» del Panel, solo para cuentas propias (no en la demo).
+- **La conexión web espera a belo.** Para el flujo desde el navegador, belo debe agregar nuestro dominio a
+  su lista de redirects permitidos; mientras tanto responde `invalid_redirect_uri` y la app lo muestra como
+  «sitio no habilitado». Por ahora la cuenta se vincula **por operador**, con un cliente OAuth en loopback
+  (`deploy/belo-link-local.py`); los tokens se guardan cifrados (Fernet) en el servidor y nunca se
+  imprimen. Cuando belo habilite el dominio, el flujo web funciona sin cambios.
+- **Mover dinero pide al usuario.** En belo, toda operación que mueve dinero exige un código que llega por
+  correo a la persona. Encaja con el principio de Elo: el agente propone y ordena, **tú decides**.
+- **La demo de Lucía usa un simulador** de belo (cobros, cuentas, compras con tarjeta), detrás del mismo
+  puerto que el adaptador real.
+
+## Arquitectura
+
+```
+ Navegador (React PWA)        Telegram (@EloAgent_bot)
+          │                            │
+          ▼                            ▼
+       Caddy (HTTPS) ──► Backend FastAPI ──► LLM (interpreta: borrador, clasificación, categorías)
+                              │
+                              ▼
+                 Planificador puro ──► Guardián / política ──► Ejecutor
+                              │                                   │
+                              ▼                                   ▼
+                     Registro SQLite                Puerto belo: simulador (demo)
+                     (append-only)                  o MCP de belo (solo lectura)
+```
+
+Carpetas principales:
+
+| Carpeta | Qué hay |
+|---|---|
+| `backend/apoyo/planner` | reparto del corte: orden de cubos, topes, reserva y ahorro |
+| `backend/apoyo/policy` · `guardian` | reglas del dinero, aprobaciones y su vencimiento |
+| `backend/apoyo/cuts` · `scheduler` | cortes programados por día y hora |
+| `backend/apoyo/agent` · `llm` | uso del LLM (cliente compatible con OpenAI; por defecto DeepSeek) |
+| `backend/apoyo/telegram` | bot (webhook o polling), invitaciones y avisos |
+| `backend/apoyo/verification` | palabra secreta del destinatario |
+| `backend/apoyo/belo` | simulador, cliente MCP de solo lectura y CLI de operador |
+| `backend/apoyo/expenses` | gastos con la tarjeta y su categoría |
+| `backend/apoyo/auth` | verificación de ID tokens de Firebase |
+| `backend/tests` | suite de pytest |
+| `frontend/src` | React + Vite + TypeScript + Tailwind, PWA instalable |
+| `deploy/` | scripts de despliegue y del vínculo con belo por operador |
+| `docker-compose.yml` · `Caddyfile` | stack de producción: backend, frontend (nginx) y Caddy |
+
+## Correr en local
+
+Requisitos: Python 3.12 con [uv](https://docs.astral.sh/uv/) y Node 22 o superior.
+
+```bash
+# backend (puerto 8000)
+cd backend
+uv venv --python 3.12 .venv
+uv pip install -p .venv -e .
+APP_ENV=dev .venv/bin/python -m uvicorn apoyo.main:app --port 8000   # en Windows: .venv/Scripts/python
+
+# frontend (puerto 5173; Vite reenvía /api al backend)
+cd frontend
+npm install
+npm run dev
+```
+
+Abre http://localhost:5173 y entra a la demo. `APP_ENV=dev` es necesario en local: el modo por defecto es
+producción y exige `SESSION_SALT`. Comprobación: `curl http://127.0.0.1:8000/api/health`.
+
+Stack completo, igual que producción (Docker + Caddy):
+
+```bash
+cp env.example.txt .env    # completa los valores; nunca los subas al repo
+docker compose up -d --build
+```
+
+### Despliegue
+
+`deploy/deploy-hetzner.sh` construye las imágenes en tu máquina, las sube por SSH y levanta el stack en el
+servidor. El host y la carpeta de secretos son obligatorios:
+
+```bash
+ELO_SSH_HOST=usuario@host SEC=/ruta/a/tus/secretos bash deploy/deploy-hetzner.sh [dominio]
+```
+
+La carpeta `SEC` contiene un archivo por secreto (token de Telegram, clave del LLM, configuración web de
+Firebase, clave de cifrado de belo); el script genera el resto y no imprime ningún valor. Para vincular una
+cuenta belo por operador: `ELO_SSH_HOST=usuario@host uv run --with httpx python deploy/belo-link-local.py
+--space-id <id>`.
+
+### Variables de entorno
+
+Solo nombres; la plantilla comentada está en `env.example.txt`. Sin variables opcionales, la app arranca
+con la demo, sin LLM, sin bot y sin conexión a belo.
+
+- **Producción:** `DEMO_DOMAIN`, `SESSION_SALT`.
+- **LLM:** `DEEPSEEK_API_KEY`, `LLM_ENABLED`, `LLM_MODEL`, `LLM_BASE_URL`.
+- **Telegram:** `TELEGRAM_MODE` (`off`, `polling` o `webhook`), `TELEGRAM_BOT_TOKEN`,
+  `TELEGRAM_BOT_USERNAME`, `TELEGRAM_WEBHOOK_SECRET`, `PUBLIC_BASE_URL`.
+- **Cuentas (Firebase Auth):** `FIREBASE_PROJECT_ID`, `VITE_FIREBASE_API_KEY`,
+  `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID`, `VITE_APPLE_ENABLED`.
+- **belo (solo lectura):** `BELO_TOKEN_KEY`.
+- **Operación:** `APP_ENV`, `SCHEDULER_ENABLED`, `SESSION_RATE_PER_HOUR`, `DEMO_CLOCK_START`,
+  `KILL_SWITCH_FILE`, `HTTP_PORT`, `HTTPS_PORT`.
+
+### Tests
+
+```bash
+cd backend
+uv run pytest
+```
+
+Más de 600 tests: planificador y política, cortes y scheduler, guardián y concurrencia, bot de Telegram,
+palabra secreta, gastos, autenticación, seguridad de la API, vínculo con belo y fronteras entre módulos.
+El frontend se valida con `npm run build` (incluye el chequeo de tipos de TypeScript).
+
+## Lo que viene
+
+- **Que Elo elija el instrumento del ahorro:** comparar las alcancías y rendimientos de belo y proponer
+  dónde poner el ahorro de cada corte.
+- **Mover dinero vía MCP:** ejecutar el reparto en belo con el código por correo que belo pide al usuario,
+  para que cada movimiento real siga pasando por tu confirmación.
+
+## Créditos
+
+Construido por Raúl Vergara con un equipo de agentes de IA (Claude Code). El diseño parte de trabajo
+previo propio del autor.

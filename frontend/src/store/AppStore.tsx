@@ -1,0 +1,533 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { api, ApiError } from "../api";
+import { onDemoSessionLost } from "../api/http";
+import type {
+  AppState,
+  CollectionView,
+  CutRun,
+  DemoPayer,
+  ExpenseCategory,
+  ExpensesView,
+  Intent,
+  MandateView,
+  MonthInSimple,
+  PeriodView,
+} from "../api/types";
+import { useToast } from "../components/Toast";
+import { useReducedMotion } from "../lib/useReducedMotion";
+import { useRouter } from "../router";
+
+export type DecisionUi = { kind: "working" | "paused" | "unknown" };
+/** La reserva no es un movimiento: es una fila sintética del reparto (viene del encabezado del corte). */
+export const BUFFER_KEY = "buffer";
+
+/** Mientras falten ≤ 5 min para el corte (o ya pasó la hora), se consulta cada 3 s (api-contract §4). */
+const NEAR_CUT_S = 300;
+const POLL_MS = 3000;
+
+type Phase = "booting" | "ready" | "error";
+
+type Store = {
+  phase: Phase;
+  reload: () => Promise<void>;
+  app: AppState | null;
+  period: PeriodView | null;
+  month: MonthInSimple | null;
+  /** Lo pagado con belo este mes, con su categoría (null si no se pudo leer). */
+  expenses: ExpensesView | null;
+  mandate: MandateView | null;
+  /** Cronológico (el feed del servidor viene del más nuevo al más viejo). */
+  intents: Intent[];
+  /** Último corte con detalle (cobros base, reserva e intenciones en orden de ejecución). */
+  cut: CutRun | null;
+  cutFresh: boolean;
+  /** Marca de reloj (ms) en que vence el próximo corte, calculada al leerlo del servidor. */
+  cutDeadlineMs: number | null;
+  hidden: ReadonlySet<string>;
+  processing: ReadonlySet<string>;
+  revealing: boolean;
+  /** Ya hubo un corte con reparto: otro reinicio pide confirmar. */
+  hasRun: boolean;
+  online: boolean;
+  /** La sesión de la demo se perdió: no se abre otra en silencio, se avisa y se espera «Empezar de nuevo». */
+  sessionLost: boolean;
+  decisions: Readonly<Record<string, DecisionUi>>;
+  offsetOf: (approvalId: string) => number;
+  collecting: DemoPayer | null;
+  schedulingCut: boolean;
+  cardPurchasing: boolean;
+  collect: (payer: DemoPayer) => Promise<void>;
+  cardPurchase: () => Promise<void>;
+  /** Corrige la categoría o el detalle de un gasto. Devuelve si quedó guardado. */
+  labelExpense: (id: string, body: { category?: ExpenseCategory; note?: string | null }) => Promise<boolean>;
+  scheduleCut: (seconds: number) => Promise<void>;
+  restart: () => Promise<void>;
+  decide: (i: Intent, d: "approve" | "reject") => Promise<void>;
+  setPaused: (paused: boolean) => Promise<void>;
+  refreshAll: () => Promise<void>;
+  refreshMandate: () => Promise<void>;
+  refreshState: () => Promise<void>;
+  refreshFeed: () => Promise<void>;
+  refreshPeriod: () => Promise<void>;
+  refreshMonth: () => Promise<void>;
+  refreshExpenses: () => Promise<void>;
+};
+
+const Ctx = createContext<Store | null>(null);
+export const useStore = () => {
+  const s = useContext(Ctx);
+  if (!s) throw new Error("useStore fuera de AppStoreProvider");
+  return s;
+};
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const chronological = (feed: Intent[]) => [...feed].reverse();
+const deadlineOf = (secondsLeft: number | undefined) => (secondsLeft === undefined ? null : Date.now() + secondsLeft * 1000);
+
+export function AppStoreProvider({ children }: { children: ReactNode }) {
+  const toast = useToast();
+  const reduced = useReducedMotion();
+  const reducedRef = useRef(reduced);
+  reducedRef.current = reduced;
+  const { path, go } = useRouter();
+  const pathRef = useRef(path);
+  pathRef.current = path;
+
+  const [phase, setPhase] = useState<Phase>("booting");
+  const [app, setApp] = useState<AppState | null>(null);
+  const [period, setPeriod] = useState<PeriodView | null>(null);
+  const [month, setMonth] = useState<MonthInSimple | null>(null);
+  const [expenses, setExpenses] = useState<ExpensesView | null>(null);
+  const [mandate, setMandate] = useState<MandateView | null>(null);
+  const [intents, setIntents] = useState<Intent[]>([]);
+  const [cut, setCut] = useState<CutRun | null>(null);
+  const [cutFresh, setCutFresh] = useState(false);
+  const [cutDeadlineMs, setCutDeadlineMs] = useState<number | null>(null);
+  const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
+  const [processing, setProcessing] = useState<ReadonlySet<string>>(new Set());
+  const [revealing, setRevealing] = useState(false);
+  const [collecting, setCollecting] = useState<DemoPayer | null>(null);
+  const [schedulingCut, setSchedulingCut] = useState(false);
+  const [cardPurchasing, setCardPurchasing] = useState(false);
+  const [online, setOnline] = useState(() => navigator.onLine);
+  const [sessionLost, setSessionLost] = useState(false);
+  const [decisions, setDecisions] = useState<Record<string, DecisionUi>>({});
+
+  const offsets = useRef(new Map<string, number>());
+  const run = useRef(0);
+  /** Id del último corte ya mostrado: un id distinto en `latest_cut` es un corte nuevo. */
+  const knownCut = useRef<string | null>(null);
+  /** El corte esperado lo pidió esta persona desde la demo: al llegar, se la lleva a Actividad. */
+  const awaitingCut = useRef(false);
+
+  /** Estima el desfase reloj-servidor de cada OK: hora del servidor = expires_at − seconds_left. */
+  const ingest = useCallback((list: Intent[]) => {
+    for (const i of list) {
+      if (!i.approval) continue;
+      const serverNow = Date.parse(i.approval.expires_at) - i.approval.seconds_left * 1000;
+      offsets.current.set(i.approval.id, serverNow - Date.now());
+    }
+  }, []);
+
+  const applyPeriod = useCallback((p: PeriodView) => {
+    setPeriod(p);
+    setCutDeadlineMs(deadlineOf(p.next_cut?.seconds_left));
+  }, []);
+  const applyFeed = useCallback(
+    (feed: Intent[]) => {
+      ingest(feed);
+      setIntents(chronological(feed));
+    },
+    [ingest],
+  );
+
+  const refreshState = useCallback(async () => setApp(await api.getState()), []);
+  const refreshMandate = useCallback(async () => setMandate(await api.getMandate()), []);
+  const refreshFeed = useCallback(async () => applyFeed(await api.getFeed()), [applyFeed]);
+  const refreshPeriod = useCallback(async () => applyPeriod(await api.getPeriod()), [applyPeriod]);
+  const refreshMonth = useCallback(async () => setMonth(await api.getSummary()), []);
+  const refreshExpenses = useCallback(async () => setExpenses(await api.getExpenses()), []);
+
+  /** Animación del corte: el servidor ya lo registró entero; la UI muestra las filas en secuencia. */
+  const reveal = useCallback(async (c: CutRun, token: number) => {
+    const reducedMotion = reducedRef.current;
+    const stepMs = reducedMotion ? 600 : 2200;
+    const procMs = reducedMotion ? 0 : 900;
+    const savings = c.intents.find((i) => i.kind === "savings_conversion");
+    const order: string[] = [];
+    for (const i of c.intents) {
+      if (savings && i.id === savings.id) order.push(BUFFER_KEY);
+      order.push(i.id);
+    }
+    if (!savings) order.push(BUFFER_KEY);
+
+    await sleep(reducedMotion ? 300 : 1100);
+    for (const key of order) {
+      if (run.current !== token) return;
+      const intent = c.intents.find((i) => i.id === key);
+      const worth = intent?.status === "executed" && procMs > 0;
+      setHidden((h) => {
+        const n = new Set(h);
+        n.delete(key);
+        return n;
+      });
+      if (worth) {
+        setProcessing((p) => new Set(p).add(key));
+        await sleep(procMs);
+        if (run.current !== token) return;
+        setProcessing((p) => {
+          const n = new Set(p);
+          n.delete(key);
+          return n;
+        });
+      }
+      await sleep(Math.max(0, stepMs - (worth ? procMs : 0)));
+    }
+  }, []);
+
+  /** Si `latest_cut` cambió, trae su detalle. Un corte nuevo (no el de la carga inicial) se anima. */
+  const syncCut = useCallback(
+    async (st: AppState, initial: boolean) => {
+      const latest = st.latest_cut;
+      if (!latest || latest.id === knownCut.current) return;
+      knownCut.current = latest.id;
+      if (latest.outcome !== "planned") {
+        const detail = await api.getCut(latest.id);
+        setCut(detail);
+        setCutFresh(false);
+        awaitingCut.current = false;
+        return;
+      }
+      const detail = await api.getCut(latest.id);
+      ingest(detail.intents);
+      const fresh = !initial;
+      setCut(detail);
+      setCutFresh(fresh);
+      if (!fresh) return;
+      const token = ++run.current;
+      setRevealing(true);
+      setHidden(new Set([...detail.intents.map((i) => i.id), BUFFER_KEY]));
+      setProcessing(new Set());
+      if (awaitingCut.current && pathRef.current === "/panel") go("/actividad");
+      awaitingCut.current = false;
+      try {
+        await reveal(detail, token);
+      } finally {
+        if (run.current === token) {
+          setHidden(new Set());
+          setProcessing(new Set());
+          setRevealing(false);
+          await Promise.all([refreshFeed(), refreshState(), refreshPeriod(), refreshMonth()]).catch(() => {});
+        }
+      }
+    },
+    [ingest, go, reveal, refreshFeed, refreshState, refreshPeriod, refreshMonth],
+  );
+
+  const reload = useCallback(async () => {
+    setPhase("booting");
+    try {
+      await api.bootSession();
+      const [st, feed, m] = await Promise.all([api.getState(), api.getFeed(), api.getMandate()]);
+      const [p, mo, ex] = await Promise.all([
+        api.getPeriod().catch(() => null),
+        api.getSummary().catch(() => null),
+        api.getExpenses().catch(() => null),
+      ]);
+      applyFeed(feed);
+      setApp(st);
+      setMandate(m);
+      if (p) applyPeriod(p);
+      else setCutDeadlineMs(deadlineOf(st.period.next_cut?.seconds_left));
+      setPeriod(p);
+      setMonth(mo);
+      setExpenses(ex);
+      await syncCut(st, true);
+      setPhase("ready");
+    } catch {
+      setPhase("error");
+    }
+  }, [applyFeed, applyPeriod, syncCut]);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+
+  useEffect(() => onDemoSessionLost(setSessionLost), []);
+
+  useEffect(() => {
+    const on = () => setOnline(true);
+    const off = () => setOnline(false);
+    window.addEventListener("online", on);
+    window.addEventListener("offline", off);
+    return () => {
+      window.removeEventListener("online", on);
+      window.removeEventListener("offline", off);
+    };
+  }, []);
+
+  /** Trae todo lo que puede haber cambiado por un corte, un cobro o una decisión. */
+  const refreshAll = useCallback(async () => {
+    const [st, feed, p, mo, ex] = await Promise.all([
+      api.getState(),
+      api.getFeed(),
+      api.getPeriod(),
+      api.getSummary(),
+      api.getExpenses().catch(() => null),
+    ]);
+    setApp(st);
+    applyFeed(feed);
+    applyPeriod(p);
+    setMonth(mo);
+    if (ex) setExpenses(ex);
+    void syncCut(st, false).catch(() => {});
+  }, [applyFeed, applyPeriod, syncCut]);
+
+  /* Polling (api-contract §4): cada 3 s mientras haya un OK pendiente, algo en curso o el corte esté cerca. */
+  const latest = useRef({ app, intents, cutDeadlineMs, revealing });
+  latest.current = { app, intents, cutDeadlineMs, revealing };
+  useEffect(() => {
+    if (phase !== "ready") return;
+    const id = window.setInterval(() => {
+      const cur = latest.current;
+      if (cur.revealing || document.visibilityState === "hidden") return;
+      const nearCut = cur.cutDeadlineMs !== null && (cur.cutDeadlineMs - Date.now()) / 1000 <= NEAR_CUT_S;
+      const busy =
+        (cur.app?.pending_approvals ?? 0) > 0 || cur.intents.some((i) => i.status === "executing" || i.status === "queued");
+      if (nearCut || busy) void refreshAll().catch(() => {});
+    }, POLL_MS);
+    return () => window.clearInterval(id);
+  }, [phase, refreshAll]);
+
+  /* --- demo --- */
+
+  const toastCollection = useCallback(
+    (c: CollectionView) => toast(`Entró un cobro: ${c.amount.display}${c.payer_label ? ` · ${c.payer_label}` : ""}.`),
+    [toast],
+  );
+
+  const collect = useCallback(
+    async (payer: DemoPayer) => {
+      if (collecting) return;
+      setCollecting(payer);
+      try {
+        const r = await api.demoCollection({ payer, client_request_id: crypto.randomUUID() });
+        applyPeriod(r.period);
+        await Promise.all([refreshState(), refreshMonth()]);
+        toastCollection(r.collection);
+      } catch {
+        toast("No pude registrar el cobro de prueba. No se movió nada de tu dinero.");
+      } finally {
+        setCollecting(null);
+      }
+    },
+    [collecting, applyPeriod, refreshState, refreshMonth, toast, toastCollection],
+  );
+
+  const cardPurchase = useCallback(async () => {
+    if (cardPurchasing) return;
+    setCardPurchasing(true);
+    try {
+      const { expenses: added } = await api.demoCardPurchase();
+      await Promise.all([refreshState(), refreshMonth(), refreshExpenses()]);
+      const e = added[0];
+      if (e)
+        toast(
+          e.doubtful
+            ? `Pagaste ${e.amount.display} en ${e.merchant}. Elige su categoría en Tu mes.`
+            : `Pagaste ${e.amount.display} en ${e.merchant}: lo dejé en ${e.category_label}.`,
+        );
+    } catch (e) {
+      toast(
+        e instanceof ApiError && e.code === "CARD_DECLINED"
+          ? "La tarjeta de prueba no tiene saldo: simula primero un cobro."
+          : "No pude simular la compra. No se movió nada de tu dinero.",
+      );
+    } finally {
+      setCardPurchasing(false);
+    }
+  }, [cardPurchasing, refreshState, refreshMonth, refreshExpenses, toast]);
+
+  const labelExpense = useCallback(
+    async (id: string, body: { category?: ExpenseCategory; note?: string | null }) => {
+      try {
+        await api.labelExpense(id, body);
+        await Promise.all([refreshExpenses(), refreshMonth()]);
+        return true;
+      } catch {
+        toast("No pude guardar el cambio. Tus gastos siguen como estaban.");
+        return false;
+      }
+    },
+    [refreshExpenses, refreshMonth, toast],
+  );
+
+  const scheduleCut = useCallback(
+    async (seconds: number) => {
+      if (schedulingCut) return;
+      setSchedulingCut(true);
+      try {
+        const { next_cut, collection } = await api.demoCut(seconds);
+        awaitingCut.current = true;
+        setCutDeadlineMs(deadlineOf(next_cut.seconds_left));
+        await Promise.all([refreshPeriod(), refreshState(), refreshMonth()]);
+        if (collection) toastCollection(collection);
+      } catch {
+        toast("No pude programar el corte de prueba. No se movió nada de tu dinero.");
+      } finally {
+        setSchedulingCut(false);
+      }
+    },
+    [schedulingCut, refreshPeriod, refreshState, refreshMonth, toast, toastCollection],
+  );
+
+  const restart = useCallback(async () => {
+    run.current++;
+    setRevealing(false);
+    awaitingCut.current = false;
+    try {
+      await api.resetSession();
+      knownCut.current = null;
+      setCut(null);
+      setCutFresh(false);
+      setHidden(new Set());
+      setProcessing(new Set());
+      setDecisions({});
+      offsets.current.clear();
+      await reload();
+    } catch {
+      setPhase("error");
+    }
+  }, [reload]);
+
+  const decide = useCallback(
+    async (i: Intent, d: "approve" | "reject") => {
+      const id = i.approval?.id;
+      if (!id) return;
+      setDecisions((m) => ({ ...m, [id]: { kind: "working" } }));
+      const clear = () =>
+        setDecisions((m) => {
+          const { [id]: _drop, ...rest } = m;
+          return rest;
+        });
+      try {
+        const done = await api.decide(id, d);
+        ingest([done]);
+        setIntents((list) => list.map((x) => (x.id === done.id ? done : x)));
+        clear();
+        if (d === "approve" && done.status === "executed")
+          toast(`Enviado: ${done.pay.display} a ${done.beneficiary?.display_name ?? "tu destinatario"}.`);
+        await refreshAll().catch(() => {});
+      } catch (e) {
+        if (e instanceof ApiError && e.code === "AGENT_PAUSED") {
+          setDecisions((m) => ({ ...m, [id]: { kind: "paused" } }));
+        } else if (e instanceof ApiError && (e.code === "APPROVAL_EXPIRED" || e.code === "APPROVAL_ALREADY_DECIDED")) {
+          clear();
+          await refreshAll().catch(() => {});
+        } else {
+          setDecisions((m) => ({ ...m, [id]: { kind: "unknown" } }));
+          await refreshAll().catch(() => {});
+        }
+      }
+    },
+    [ingest, refreshAll, toast],
+  );
+
+  const setPaused = useCallback(
+    async (paused: boolean) => {
+      try {
+        setApp(await api.setPaused(paused));
+        toast(paused ? "Asistente en pausa." : "Asistente reanudado.");
+        if (!paused) setDecisions((m) => Object.fromEntries(Object.entries(m).filter(([, v]) => v.kind !== "paused")));
+      } catch {
+        toast("No pude cambiar la pausa. No se movió nada de tu dinero.");
+      }
+    },
+    [toast],
+  );
+
+  const offsetOf = useCallback((id: string) => offsets.current.get(id) ?? 0, []);
+
+  const hasRun = cut?.outcome === "planned";
+
+  const value = useMemo<Store>(
+    () => ({
+      phase,
+      reload,
+      app,
+      period,
+      month,
+      expenses,
+      mandate,
+      intents,
+      cut,
+      cutFresh,
+      cutDeadlineMs,
+      hidden,
+      processing,
+      revealing,
+      hasRun,
+      online,
+      sessionLost,
+      decisions,
+      offsetOf,
+      collecting,
+      schedulingCut,
+      cardPurchasing,
+      collect,
+      cardPurchase,
+      labelExpense,
+      scheduleCut,
+      restart,
+      decide,
+      setPaused,
+      refreshAll,
+      refreshMandate,
+      refreshState,
+      refreshFeed,
+      refreshPeriod,
+      refreshMonth,
+      refreshExpenses,
+    }),
+    [
+      phase,
+      reload,
+      app,
+      period,
+      month,
+      expenses,
+      mandate,
+      intents,
+      cut,
+      cutFresh,
+      cutDeadlineMs,
+      hidden,
+      processing,
+      revealing,
+      hasRun,
+      online,
+      sessionLost,
+      decisions,
+      offsetOf,
+      collecting,
+      schedulingCut,
+      cardPurchasing,
+      collect,
+      cardPurchase,
+      labelExpense,
+      scheduleCut,
+      restart,
+      decide,
+      setPaused,
+      refreshAll,
+      refreshMandate,
+      refreshState,
+      refreshFeed,
+      refreshPeriod,
+      refreshMonth,
+      refreshExpenses,
+    ],
+  );
+
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
+}

@@ -1,0 +1,60 @@
+name: elo
+services:
+  backend:
+    build: ./backend
+    env_file: [.env]
+    environment:
+      APP_ENV: prod
+      # Origen único permitido para todo POST; derivado del dominio para que no diverjan.
+      PUBLIC_ORIGIN: https://${DEMO_DOMAIN:?define DEMO_DOMAIN en .env}
+      # Proyecto de Firebase cuyo ID token se acepta; vacío = sin inicio de sesión (solo demo).
+      FIREBASE_PROJECT_ID: ${FIREBASE_PROJECT_ID:-}
+    volumes:
+      - apoyo-data:/data
+    expose: ["8000"]
+    mem_limit: 384m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+  frontend:
+    build:
+      context: ./frontend
+      # La config web de Firebase es pública y se hornea en el bundle al compilar: vacía = la imagen sale sin login.
+      args:
+        VITE_FIREBASE_API_KEY: ${VITE_FIREBASE_API_KEY:-}
+        VITE_FIREBASE_AUTH_DOMAIN: ${VITE_FIREBASE_AUTH_DOMAIN:-}
+        VITE_FIREBASE_PROJECT_ID: ${VITE_FIREBASE_PROJECT_ID:-}
+        VITE_FIREBASE_APP_ID: ${VITE_FIREBASE_APP_ID:-}
+        VITE_APPLE_ENABLED: ${VITE_APPLE_ENABLED:-0}
+    expose: ["80"]
+    mem_limit: 64m
+    restart: unless-stopped
+  caddy:
+    image: caddy:2
+    depends_on:
+      backend: { condition: service_healthy }
+      frontend: { condition: service_started }
+    environment:
+      DEMO_DOMAIN: ${DEMO_DOMAIN:?define DEMO_DOMAIN en .env}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    mem_limit: 128m
+    restart: unless-stopped
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
+volumes:
+  apoyo-data:
+  caddy-data:
+  caddy-config:

@@ -1,0 +1,15 @@
+.env
+.env.*
+!**/.env.example
+node_modules/
+dist/
+.venv/
+__pycache__/
+*.egg-info/
+*.db
+dev-dist/
+data/
+*.sqlite
+*.sqlite3
+*.log
+.pytest_cache/
