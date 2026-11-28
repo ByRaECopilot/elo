@@ -5,9 +5,13 @@ import type { Beneficiary, Destination } from "../src/api/types.ts";
 import { matchBeneficiary, matchBiller } from "../src/screens/tell/matching.ts";
 import type { Form, SupRow } from "../src/screens/tell/model.ts";
 import { isPct, isPositive } from "../src/screens/tell/numbers.ts";
+import { formToRules } from "../src/screens/tell/model.ts";
 import {
-  isSupportReady,
+  nothingToSign,
+  obligationPendingReason,
   pendingSupportNames,
+  isSupportReady,
+  unsignedNames,
   signIssues,
   signableSupport,
   supportPendingReason,
@@ -97,7 +101,7 @@ test("sin ningún pago, equipo ni apoyo completo no hay qué firmar", () => {
 
 test("lo demás sigue siendo obligatorio y cada pendiente lleva a su campo", () => {
   const f = form({
-    obligations: [{ id: "o9", key: "luz", label: "Luz", due_day: "", amount: "", currency: "PEN", destination_id: "" }],
+    obligations: [{ id: "o9", key: "luz", label: "Luz", due_day: "", amount: "", currency: "PEN", destination_id: "d-luz" }],
     capPct: "",
     buffer: "0",
     goalTarget: "",
@@ -111,8 +115,42 @@ test("lo demás sigue siendo obligatorio y cada pendiente lleva a su campo", () 
     { type: "savings" },
     { type: "threshold" },
   ]);
-  assert.equal(issues[0].text, "«Luz»: falta el día (1 a 28), el monto y el destino de pago");
+  assert.equal(issues[0].text, "«Luz»: falta el día (1 a 28) y el monto");
   assert.equal(issues[3].text, "Ahorro: falta cuánto quieres juntar");
+});
+
+const orphan = (id: string, label: string): Form["obligations"][number] => ({
+  id,
+  key: id,
+  label,
+  due_day: "5",
+  amount: "1800",
+  currency: "PEN",
+  destination_id: "",
+});
+
+test("cuenta vacía: alquiler y celular sin destino de pago no bloquean, no se firman y se avisa", () => {
+  const f = form({ obligations: [orphan("o1", "alquiler"), orphan("o2", "celular"), form().obligations[0]] });
+  assert.deepEqual(signIssues(f), []);
+  assert.equal(obligationPendingReason(f.obligations[0]), "Pendiente: registra el destino de pago para incluirlo");
+  assert.equal(obligationPendingReason(f.obligations[2]), null);
+  assert.deepEqual(unsignedNames(f, () => undefined), ["alquiler", "celular"]);
+  const rules = formToRules(f, null, null);
+  assert.deepEqual(rules.obligations.map((o) => o.destination_id), ["d-rent"], "el backend nunca recibe un pago sin destino");
+});
+
+test("si ningún pago tiene destino y no hay más, no hay qué firmar y se dice por qué", () => {
+  const f = form({ obligations: [orphan("o1", "alquiler"), orphan("o2", "celular")] });
+  assert.equal(nothingToSign(f), true);
+  assert.deepEqual(signIssues(f).map((i) => i.text), [
+    "No queda nada que firmar: registra el destino de pago de tus pagos o agrega un apoyo completo",
+  ]);
+  assert.equal(nothingToSign(form({ obligations: [orphan("o1", "alquiler")], support: [sup()] })), false);
+});
+
+test("un pago con destino pero sin monto o día sigue bloqueando", () => {
+  const f = form({ obligations: [{ ...form().obligations[0], amount: "", due_day: "" }] });
+  assert.equal(signIssues(f)[0].text, "«Alquiler»: falta el día (1 a 28) y el monto");
 });
 
 test("el pago al equipo incompleto bloquea, como antes", () => {

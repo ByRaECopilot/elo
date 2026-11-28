@@ -1,5 +1,6 @@
 import type { MonthInSimple, RealYield, YieldView } from "../api/types";
 import { fmtDecimal } from "../lib/format";
+import { spoken } from "../lib/spoken";
 import { PROPOSAL_NOTE, RealDataTag } from "./RealDataTag";
 
 /**
@@ -18,12 +19,12 @@ export function MonthSimple({ month, title = "Tu mes, en simple" }: { month: Mon
       <ul className="mt-3 divide-y divide-border">
         {month.lines.map((l) => (
           <li key={l.key} className="flex items-baseline justify-between gap-3 py-2 t-body">
-            <span className="min-w-0">{l.label}</span>
-            <span className="money shrink-0 font-semibold">
-              <span aria-hidden className="mr-1.5 text-muted">
-                {l.sign === "+" ? "+" : "−"}
-              </span>
-              <span className="sr-only">{l.sign === "+" ? "más " : "menos "}</span>
+            <span className="sr-only">{spoken(l.label, `${l.sign === "+" ? "más" : "menos"} ${l.amount.display}`)}</span>
+            <span aria-hidden className="min-w-0">
+              {l.label}
+            </span>
+            <span aria-hidden className="money shrink-0 font-semibold">
+              <span className="mr-1.5 text-muted">{l.sign === "+" ? "+" : "−"}</span>
               {l.amount.display}
             </span>
           </li>
@@ -34,13 +35,14 @@ export function MonthSimple({ month, title = "Tu mes, en simple" }: { month: Mon
           used ? "bg-visto-bg text-visto" : "bg-auto-bg text-auto"
         }`}
       >
-        <span className="t-h3">
-          <span aria-hidden className="mr-1.5">
-            =
-          </span>
+        <span className="sr-only">{spoken(month.free_label, month.free.display)}</span>
+        <span aria-hidden className="t-h3">
+          <span className="mr-1.5">=</span>
           {month.free_label}
         </span>
-        <span className="money t-amount-lg text-text">{month.free.display}</span>
+        <span aria-hidden className="money t-amount-lg text-text">
+          {month.free.display}
+        </span>
       </div>
     </div>
   );

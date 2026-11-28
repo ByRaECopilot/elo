@@ -1,5 +1,5 @@
 import { Loader } from "lucide-react";
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { AnchorHTMLAttributes, ButtonHTMLAttributes, ReactNode } from "react";
 
 type Variant = "primary" | "secondary" | "ghost" | "danger";
 
@@ -55,6 +55,37 @@ export function Button({
       {loading ? <Loader size={16} className="anim-spin shrink-0" aria-hidden /> : icon}
       <span>{loading && loadingText ? loadingText : children}</span>
     </button>
+  );
+}
+
+/** Enlace con la forma de un botón: lleva a otra pestaña (p. ej. el bot de Telegram) y funciona aunque se bloqueen las ventanas emergentes. */
+export function ButtonLink({
+  href,
+  variant = "secondary",
+  compact,
+  icon,
+  className = "",
+  children,
+  ...rest
+}: Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href" | "target" | "rel"> & {
+  href: string;
+  variant?: Variant;
+  compact?: boolean;
+  icon?: ReactNode;
+}) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={`relative inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md border font-semibold no-underline transition-[background-color,filter,transform,opacity] duration-[var(--dur-fast)] active:scale-[.98] ${
+        compact ? "min-h-10 px-3 t-small" : "min-h-12 px-4 t-body"
+      } ${VARIANT[variant]} ${className}`}
+      {...rest}
+    >
+      {icon}
+      <span>{children}</span>
+    </a>
   );
 }
 

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { CircleHelp } from "lucide-react";
 import type { ExpenseCategory, ExpenseCategoryTotal, ExpensesView, ExpenseView } from "../api/types";
+import { countPagos, spoken } from "../lib/spoken";
 import { useStore } from "../store/AppStore";
 
 const field = "min-h-11 rounded-md border border-border-strong bg-surface px-3 t-small placeholder:text-faint";
@@ -17,11 +18,14 @@ export function ExpenseBreakdown({ totals, total }: { totals: ExpenseCategoryTot
       <ul className="mt-2 divide-y divide-border">
         {totals.map((c) => (
           <li key={c.category} className="flex items-baseline justify-between gap-3 py-2 t-body">
-            <span className="min-w-0">
-              {c.label}
-              <span className="ml-2 t-caption text-muted">{c.count === 1 ? "1 pago" : `${c.count} pagos`}</span>
+            <span className="sr-only">
+              {spoken(c.label, countPagos(c.count), c.amount.display, c.original.map((o) => o.display).join(", "))}
             </span>
-            <span className="money shrink-0 text-right font-semibold">
+            <span aria-hidden className="min-w-0">
+              {c.label}
+              <span className="ml-2 t-caption text-muted">{countPagos(c.count)}</span>
+            </span>
+            <span aria-hidden className="money shrink-0 text-right font-semibold">
               {c.amount.display}
               <span className="block t-caption font-medium text-muted">{c.original.map((o) => o.display).join(" · ")}</span>
             </span>
@@ -69,11 +73,14 @@ function ExpenseRow({ e, categories }: { e: ExpenseView; categories: ExpensesVie
   return (
     <li className="py-3">
       <div className="flex items-start justify-between gap-3">
-        <span className="min-w-0">
+        <span className="sr-only">
+          {spoken(e.merchant, e.occurred_local, e.amount.display, e.amount.currency !== "USD" && `equivale a ${e.usd.display}`)}
+        </span>
+        <span aria-hidden className="min-w-0">
           <span className="block t-body font-semibold">{e.merchant}</span>
           <span className="block t-caption text-muted">{e.occurred_local}</span>
         </span>
-        <span className="money shrink-0 text-right font-bold">
+        <span aria-hidden className="money shrink-0 text-right font-bold">
           {e.amount.display}
           {e.amount.currency !== "USD" && <span className="block t-caption font-medium text-muted">≈ {e.usd.display}</span>}
         </span>

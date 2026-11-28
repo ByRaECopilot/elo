@@ -15,7 +15,7 @@ import { useStore } from "../store/AppStore";
 import { EXAMPLE_PLAN, THRESHOLD_UNSET, THRESHOLD_ZERO, supportTitle, thresholdState } from "./tell/draftText";
 import { EditSheet, type Field } from "./tell/EditSheet";
 import { RegisterSheet, type RegisterKind } from "./tell/Register";
-import { pendingSupportNames, supportPendingReason, type IssueTarget } from "./tell/signing";
+import { obligationPendingReason, supportPendingReason, nothingToSign, unsignedNames, type IssueTarget } from "./tell/signing";
 import { useDictation } from "./tell/useDictation";
 import {
   EMPTY_FORM,
@@ -73,6 +73,8 @@ function Group({ title, children }: { title: string; children: React.ReactNode }
     </section>
   );
 }
+
+const NOTHING_TO_SIGN = "Registra el destino de pago de tus pagos o agrega un apoyo completo para poder firmar.";
 
 function RuleRow({
   main,
@@ -162,9 +164,11 @@ export function TellPlanScreen() {
   // Con el formulario ya armado y la firma apagada, la pantalla dice qué falta y lleva al campo.
   const blockers = formEdited && phase !== "preparing" && !canSign ? issues : [];
   const unsigned = useMemo(
-    () => pendingSupportNames(form, (s) => mandate?.beneficiaries.find((b) => b.id === s.beneficiary_id)?.display_name),
+    () => unsignedNames(form, (s) => mandate?.beneficiaries.find((b) => b.id === s.beneficiary_id)?.display_name),
     [form, mandate],
   );
+  // Con pagos pero ninguno con destino (ni equipo ni apoyo completo) el botón dice por qué no hay qué firmar.
+  const emptyPlan = formEdited && phase !== "preparing" && form.obligations.length > 0 && nothingToSign(form);
   const tooLong = text.length > MAX;
   const canPrepare = text.trim().length >= MIN && !tooLong && phase !== "preparing" && !listening;
   const textChanged = preparedText !== null && text !== preparedText && (phase === "ready" || phase === "failed");
@@ -471,8 +475,13 @@ export function TellPlanScreen() {
       )}
       <div className="flex items-center justify-between gap-3">
         <Button onClick={() => go("/plan")}>Cancelar</Button>
-        <Button variant="primary" disabled={!canSign} onClick={() => { setSignError(null); setSignOpen(true); }}>
-          Firmar mi plan
+        <Button
+          variant="primary"
+          disabled={!canSign}
+          title={emptyPlan ? NOTHING_TO_SIGN : undefined}
+          onClick={() => { setSignError(null); setSignOpen(true); }}
+        >
+          {emptyPlan ? "Nada que firmar aún" : "Firmar mi plan"}
         </Button>
       </div>
     </div>
@@ -609,7 +618,8 @@ export function TellPlanScreen() {
                 <RuleRow
                   key={o.id}
                   main={o.label || "Pago sin nombre"}
-                  detail={`día ${o.due_day || "—"} · ${money(o.amount, o.currency)}`}
+                  detail={obligationPendingReason(o) ?? `día ${o.due_day || "—"} · ${money(o.amount, o.currency)}`}
+                  empty={obligationPendingReason(o) !== null}
                   suggested={suggested.has(o.id)}
                   editLabel={`Editar ${o.label || "pago"}`}
                   removeLabel={`Quitar ${o.label || "pago"}`}
@@ -787,7 +797,7 @@ export function TellPlanScreen() {
         </p>
         {unsigned.length > 0 && (
           <p className="mt-3 t-body font-medium">
-            Se firmará sin: {unsigned.join(", ")}. Esos apoyos no se firman ni se envían hasta que registres a la persona y completes su monto.
+            Se firmará sin: {unsigned.join(", ")}. Eso no se firma ni se envía hasta que lo completes (registra el destino de pago o a la persona).
           </p>
         )}
         {signError && (

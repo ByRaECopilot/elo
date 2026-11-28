@@ -39,9 +39,9 @@ se le olvida, o el dinero se va antes de tiempo.
    manda el aviso con dos botones, **Aprobar** y **No enviar**, y también puede decidir desde la web. Si
    nadie decide a tiempo, la aprobación vence y no se mueve nada.
 4. **Tu equipo.** Si Lucía contrata a otros freelancers para un proyecto grande (por ejemplo, un diseñador en
-   India), pagarles por banco cuesta comisiones altas y días de espera. En la cascada del corte hay un paso
-   «Tu equipo»: cuando cobra el proyecto, Elo propone pagarle a cada colaborador en dólares digitales por belo,
-   en minutos, por belo en vez del banco. Va antes que el apoyo familiar (pagar el trabajo ya hecho antes que lo
+   India), hoy les paga por banco, con una transferencia internacional por cada uno. En la cascada del corte
+   hay un paso «Tu equipo»: cuando cobra el proyecto, Elo propone pagarle a cada colaborador en dólares
+   digitales, por belo, en vez del banco. Va antes que el apoyo familiar (pagar el trabajo ya hecho antes que lo
    voluntario) y con las mismas guardas: destino registrado con palabra secreta, tope por movimiento y OK sobre
    el umbral. En una cuenta propia con belo real, el pago al equipo es solo una propuesta: Elo no mueve dinero
    en tu belo.
@@ -93,9 +93,9 @@ Lo que funciona hoy y lo que no, sin adornos:
   `https://b2b.belo.app/mcp` y usa las **8 herramientas de lectura**: saldos, movimientos, detalle de un
   movimiento, alcancías, rendimiento de cada alcancía, contactos, detalle de un contacto y direcciones de
   depósito. La lista está cerrada en el código y todo es solo lectura (ver la
-  [tabla herramienta por herramienta](docs/integracion-belo-mcp.md#scopes-y-herramientas-de-lectura)). La
-  ocho herramientas se verificaron contra belo real, en producción, el 28 de noviembre con la cuenta del
-  autor. Contactos y direcciones de depósito piden permisos nuevos (`contacts:read`, `deposits:read`): un
+  [tabla herramienta por herramienta](docs/integracion-belo-mcp.md#scopes-y-herramientas-de-lectura)):
+  **8 de 8 herramientas de lectura del MCP verificadas con una cuenta real (28-nov)**, en producción, con la
+  cuenta del autor. Contactos y direcciones de depósito piden permisos nuevos (`contacts:read`, `deposits:read`): un
   vínculo anterior debe **reconectarse**. **Belo no concede permisos de escritura a apps de terceros:** se pidió
   `vaults:write` y se concedió solo `vaults:read` (28 de noviembre), así que mover dinero queda apagado; el
   detalle está en [feedback-mcp-belo.md](docs/feedback-mcp-belo.md#hallazgo-añadido-28-nov-2026-1305-la-escritura-no-se-concede-a-apps-de-terceros). Se ve en el Panel («Tu belo»,
@@ -107,12 +107,12 @@ Lo que funciona hoy y lo que no, sin adornos:
   gastos reales alimentan el corte y «Tu mes». El corte reparte sobre esos datos, pero **no mueve dinero**:
   cada línea queda como *propuesta* (vale hasta que termina el mes) y las pantallas lo rotulan así. La
   demo de Lucía sigue siendo simulada.
-- **Mover el ahorro a una alcancía: construido, apagado y sin probar contra belo real.** La fase 2 permite
+- **Mover el ahorro a una alcancía: construido y apagado; nunca corrió contra belo.** La fase 2 permite
   llevar el ahorro de un corte a una alcancía propia tuya en USDT o USDC, con tu doble confirmación y el
   código que belo manda a tu correo. Está **apagada por defecto** (`VAULT_MOVES_ENABLED=0`), lleva guardas
   duras (lista blanca de herramientas con hash del esquema, permisos mínimos, topes, primera vez de 1.00,
-  nunca reintenta una escritura, lo incierto cuenta como gastado, llave aparte, conciliación) y está
-  probada **solo contra un adaptador falso**: todavía no movió un centavo en belo real. Detalle en
+  nunca reintenta una escritura, lo incierto cuenta como gastado, llave aparte, conciliación). Está
+  **construida y probada con un adaptador simulado; nunca corrió contra belo, porque belo no concede escritura a apps de terceros (se pidió `vaults:write` y se concedió solo `vaults:read`)**. Elo no ha movido dinero real. Detalle en
   [integración con belo](docs/integracion-belo-mcp.md) y [seguridad](docs/seguridad.md).
 - **La conexión web espera a belo.** Para el flujo desde el navegador, belo debe agregar nuestro dominio a
   su lista de redirects permitidos; mientras tanto responde `invalid_redirect_uri` y la app lo muestra como
@@ -228,7 +228,7 @@ cd backend
 uv run pytest
 ```
 
-Más de 1.000 tests: planificador y política, cortes y scheduler, guardián y concurrencia, bot de Telegram, palabra
+Más de 1.000 pruebas automáticas: planificador y política, cortes y scheduler, guardián y concurrencia, bot de Telegram, palabra
 secreta, gastos, autenticación, seguridad de la API, vínculo con belo, modo propuesta, movimientos a una
 alcancía (contra un adaptador falso) y fronteras entre módulos.
 El frontend se valida con `npm run build` (incluye el chequeo de tipos de TypeScript).
@@ -253,10 +253,16 @@ continuarlo:
 
 Si quieres aportar, empieza por [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## Propuesta a belo: un piloto de 30 días
+
+- **Qué:** 50 freelancers que cobran en dólares usan Elo durante 30 días sobre su belo real, en **modo propuesta y solo lectura**: Elo lee sus cobros, saldos y alcancías, y propone el reparto de cada corte; nada se mueve sin ellos.
+- **Qué se mide:** el **% de cada cobro que sigue en belo a fin de mes** (en saldo o en alcancías) frente al mes anterior.
+- **Por qué le conviene a belo:** el ingreso se queda dentro de belo, el ahorro vive en sus alcancías y, cuando el MCP tenga transferencias, cada apoyo en pesos pasaría por su cambio. Para el usuario es gratis.
+- **Qué hace falta para arrancar:** solo que belo habilite el dominio para el OAuth web. La escritura y las transferencias quedan para una segunda fase, si el piloto muestra que el dinero se queda.
+
 ## Lo que viene
 
-- **Probar la fase 2 contra belo real:** hoy el movimiento a una alcancía está construido y probado contra
-  un adaptador falso, y belo no concede escritura a apps de terceros (ver
+- **Probar la fase 2 contra belo real:** hoy mover a una alcancía (fase 2) está construido y probado con un adaptador simulado; nunca corrió contra belo, porque belo no concede escritura a apps de terceros (se pidió `vaults:write` y se concedió solo `vaults:read`) (ver
   [feedback-mcp-belo.md](docs/feedback-mcp-belo.md)). Si la concede, el siguiente paso es listar las herramientas reales de belo, fijar su hash y hacer
   la primera operación de 1.00 con tu confirmación y el código del correo.
 - **Que Elo elija el instrumento del ahorro:** comparar las alcancías y rendimientos de belo y proponer

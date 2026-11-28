@@ -16,7 +16,7 @@
   aparte.
 - **Código por correo en cada operación.** Es una garantía sólida de control humano y encaja
   con el principio de Elo: «Tú decides».
-- **Las 8 herramientas de lectura cubren lo esencial.** Con la feature en curso, Elo usa las 8:
+- **Las 8 herramientas de lectura cubren lo esencial.** Elo usa las 8, verificadas con una cuenta real (28-nov):
   saldos, movimientos, detalle de movimiento, alcancías, detalle de alcancía, contactos,
   detalle de contacto y direcciones de depósito.
 
@@ -46,8 +46,11 @@ permisos de escritura.
 
 - **Problema:** no existe cuenta de prueba ni saldo ficticio para probar herramientas de
   escritura.
-- **Evidencia:** para probar «mover a alcancía» tuvimos que usar dinero real.
-- **Impacto para quien integra:** cada prueba de escritura tiene costo y riesgo reales. Eso
+- **Evidencia:** para leer datos reales tuvimos que cargar saldo real a la cuenta del autor, y una
+  prueba de «mover a alcancía» tendría que hacerse con ese dinero real. Elo no movió dinero: la escritura
+  no se concede a apps de terceros (ver el hallazgo añadido al final), así que la fase 2 quedó
+  construida y probada con un adaptador simulado, sin correr nunca contra belo.
+- **Impacto para quien integra:** cada prueba de escritura tendría costo y riesgo reales. Eso
   empuja a probar menos, justo en las operaciones que más conviene probar.
 - **Sugerencia:** un sandbox con saldos ficticios para la hackathon, aunque sea limitado
   (alcancías y transferencias entre cuentas de prueba).

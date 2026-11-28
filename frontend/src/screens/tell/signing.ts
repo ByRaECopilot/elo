@@ -1,7 +1,7 @@
 // Qué falta para firmar y qué apoyos quedan fuera de lo firmado. Sin React: se prueba con node:test.
-// Regla: un apoyo entra al plan solo con persona registrada, su cuenta, un monto y un propósito; si no, queda
-// «pendiente» y no se firma. Lo demás del plan (pagos, equipo, tope, reserva, ahorro y umbral) sigue siendo obligatorio.
-import type { Form, SupRow } from "./model";
+// Regla: un pago propio entra al plan solo con su destino de pago, y un apoyo con persona registrada, su cuenta, un
+// monto y un propósito; si no, queda «pendiente» y no se firma. Lo demás (equipo, tope, reserva, ahorro, umbral) sigue obligatorio.
+import type { Form, OblRow, SupRow } from "./model";
 import { isDay, isPct, isPositive } from "./numbers.ts";
 
 /** Dónde se corrige: el mismo objetivo que abre la ventana de edición. */
@@ -22,12 +22,33 @@ export function supportPendingReason(s: SupRow): string | null {
 
 export const signableSupport = (f: Form): SupRow[] => f.support.filter(isSupportReady);
 
+/** Un pago propio entra al plan solo con su destino de pago registrado (el backend rechaza un pago sin destino). */
+export const isObligationSignable = (o: OblRow): boolean => !!o.destination_id;
+export const signableObligations = (f: Form): OblRow[] => f.obligations.filter(isObligationSignable);
+
+/** Por qué un pago propio no entra todavía; null si entra. */
+export const obligationPendingReason = (o: OblRow): string | null =>
+  isObligationSignable(o) ? null : "Pendiente: registra el destino de pago para incluirlo";
+
+/** Nombres de los pagos propios que no se firmarán («alquiler», «celular»), en el orden del formulario. */
+export const pendingObligationNames = (f: Form): string[] =>
+  f.obligations.filter((o) => !isObligationSignable(o)).map((o) => o.label.trim() || "pago sin nombre");
+
+/** Todo lo que queda fuera de lo firmado: primero los pagos propios, luego los apoyos. */
+export const unsignedNames = (f: Form, nameOf: (s: SupRow) => string | undefined): string[] => [
+  ...pendingObligationNames(f),
+  ...pendingSupportNames(f, nameOf),
+];
+
 /** Nombres de los apoyos que no se firmarán, en el orden del formulario («mamá», «hermano»). */
 export function pendingSupportNames(f: Form, nameOf: (s: SupRow) => string | undefined): string[] {
   return f.support
     .filter((s) => !isSupportReady(s))
     .map((s) => nameOf(s) || s.hint_name || s.purpose.trim() || "apoyo sin nombre");
 }
+
+/** Nada entra en lo firmado: ni pagos con destino, ni equipo, ni apoyos completos. */
+export const nothingToSign = (f: Form): boolean => !signableObligations(f).length && !f.team.length && !signableSupport(f).length;
 
 const list = (parts: string[]): string =>
   parts.length > 1 ? `${parts.slice(0, -1).join(", ")} y ${parts[parts.length - 1]}` : parts[0];
@@ -37,14 +58,19 @@ const lacking = (checks: [boolean, string][]): string[] => checks.filter(([missi
 /** Lo que impide firmar, en el orden de la pantalla y con el campo al que lleva cada cosa. */
 export function signIssues(f: Form): SignIssue[] {
   const out: SignIssue[] = [];
-  if (!f.obligations.length && !f.team.length && !signableSupport(f).length)
-    out.push({ text: "Agrega al menos un pago, un pago al equipo o un apoyo completo", target: null });
-  for (const o of f.obligations) {
+  if (nothingToSign(f))
+    out.push({
+      text: f.obligations.length
+        ? "No queda nada que firmar: registra el destino de pago de tus pagos o agrega un apoyo completo"
+        : "Agrega al menos un pago, un pago al equipo o un apoyo completo",
+      target: null,
+    });
+  // un pago sin destino no bloquea: queda pendiente, como un apoyo sin persona registrada
+  for (const o of signableObligations(f)) {
     const lacks = lacking([
       [!o.label.trim(), "el nombre"],
       [!isDay(o.due_day), "el día (1 a 28)"],
       [!isPositive(o.amount), "el monto"],
-      [!o.destination_id, "el destino de pago"],
     ]);
     if (lacks.length) out.push({ text: `«${o.label.trim() || "Pago sin nombre"}»: falta ${list(lacks)}`, target: { type: "obl", id: o.id } });
   }

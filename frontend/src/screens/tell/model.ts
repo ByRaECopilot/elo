@@ -1,9 +1,9 @@
 // Modelo del formulario de "Cuéntame tu plan": texto tecleado (unidades) <-> MandateRules (unidades mínimas).
 import type { MandateDraft, MandateRules, MandateView } from "../../api/types";
-import { majorToMinor, minorToMajor } from "../../lib/format";
+import { majorToMinor, minorToMajor } from "../../lib/format.ts";
 import { matchBeneficiary, matchBiller } from "./matching.ts";
 import { isDay, isPct, isPositive, num } from "./numbers.ts";
-import { signIssues, signableSupport } from "./signing.ts";
+import { signIssues, signableObligations, signableSupport } from "./signing.ts";
 
 type Currency = "PEN" | "ARS" | "USD";
 
@@ -156,7 +156,8 @@ export function formToRules(f: Form, base: MandateRules | null, draftRules: Mand
     base_currency: "USD",
     expected_monthly_income_minor: base?.expected_monthly_income_minor ?? draftRules?.expected_monthly_income_minor ?? 0,
     priority_order: base?.priority_order ?? ["obligations", "team", "support", "buffer", "savings"],
-    obligations: f.obligations.map((o) => ({
+    // un pago propio sin destino de pago no se firma (el backend lo rechazaría): queda pendiente en el formulario
+    obligations: signableObligations(f).map((o) => ({
       key: o.key,
       label: o.label.trim(),
       destination_id: o.destination_id,

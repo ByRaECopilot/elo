@@ -2,8 +2,8 @@
 
 belo publica un servidor MCP (Model Context Protocol) con el que una aplicación puede leer una cuenta con
 permiso de la persona. Elo lo usa para mostrar tu saldo, tus movimientos, tus alcancías y lo que rinden, para
-mostrar tus contactos y tus direcciones de depósito, para armar tu mes con datos reales y, apagada y sin probar
-todavía, para mover tu ahorro a una alcancía. Esta página
+mostrar tus contactos y tus direcciones de depósito, para armar tu mes con datos reales y, apagada y sin correr nunca
+contra belo (construida y probada con un adaptador simulado; belo no concede escritura a apps de terceros), para mover tu ahorro a una alcancía. Esta página
 cuenta qué hace, qué no hace y por qué está pensado así.
 
 ## Resumen honesto
@@ -11,11 +11,11 @@ cuenta qué hace, qué no hace y por qué está pensado así.
 | Tema | Estado |
 |---|---|
 | Lectura real de saldo, movimientos y alcancías | Funciona y está verificada con una cuenta real |
-| Las 8 herramientas de lectura | Construidas y verificadas las 8 contra belo real, en producción, el 28-nov. Contactos y direcciones de depósito piden permisos nuevos: un vínculo anterior debe **reconectarse** (ver abajo) |
+| Las 8 herramientas de lectura | 8 de 8 herramientas de lectura del MCP verificadas con una cuenta real (28-nov), en producción. Contactos y direcciones de depósito piden permisos nuevos: un vínculo anterior debe **reconectarse** (ver abajo) |
 | «Tu mes con tu belo real» | Construido. En cuentas `owner` con belo vinculado, tus cobros y gastos reales alimentan el corte y «Tu mes». El corte corre en **modo propuesta**: no mueve dinero |
 | Conexión desde el navegador (OAuth) | Construida; espera a que belo habilite el dominio del sitio en su lista de redirecciones |
 | Vínculo por operador | Funciona hoy: un script en la máquina del operador completa el OAuth con un cliente en loopback |
-| Mover dinero por MCP (fase 2) | **Existe y está apagada: belo no concede permisos de escritura a apps de terceros** (se pidió `vaults:write` y se concedió solo `vaults:read`, 28-nov; ver [feedback-mcp-belo.md](feedback-mcp-belo.md#hallazgo-añadido-28-nov-2026-1305-la-escritura-no-se-concede-a-apps-de-terceros)), así que nunca se probó contra belo real. Solo deposita el ahorro en una alcancía tuya; está construida y probada contra un adaptador falso |
+| Mover dinero por MCP (fase 2) | **Existe y está apagada: belo no concede permisos de escritura a apps de terceros** (se pidió `vaults:write` y se concedió solo `vaults:read`, 28-nov; ver [feedback-mcp-belo.md](feedback-mcp-belo.md#hallazgo-añadido-28-nov-2026-1305-la-escritura-no-se-concede-a-apps-de-terceros)). Solo deposita el ahorro en una alcancía tuya; está construida y probada con un adaptador simulado y nunca corrió contra belo. Elo no ha movido dinero real |
 | Dinero de la demo | Simulado, detrás del mismo puerto de lectura y operación |
 
 ## Qué se conecta
@@ -185,8 +185,8 @@ Detalles que importan:
 
 ## Mover el ahorro a una alcancía (fase 2)
 
-**Estado: construida, apagada por defecto (`VAULT_MOVES_ENABLED=0`) y no probada contra belo real: belo no concede permisos de escritura a apps de terceros (se pidió `vaults:write` y se concedió solo `vaults:read`, 28-nov; ver [feedback-mcp-belo.md](feedback-mcp-belo.md)).** Todo lo
-que sigue está cubierto por tests contra un adaptador falso; nadie ha movido dinero real con ella. Lo que
+**Estado: apagada por defecto (`VAULT_MOVES_ENABLED=0`); construida y probada con un adaptador simulado; nunca corrió contra belo, porque belo no concede escritura a apps de terceros (se pidió `vaults:write` y se concedió solo `vaults:read`, 28-nov; ver [feedback-mcp-belo.md](feedback-mcp-belo.md)).** Todo lo
+que sigue está cubierto por pruebas contra un adaptador simulado; Elo no ha movido dinero real con ella. Lo que
 belo responde de verdad (nombres de herramientas, forma de las respuestas, si el código se escribe en Elo o
 se aprueba en la app de belo) se descubre en la primera prueba, y por eso el código admite las dos
 variantes.

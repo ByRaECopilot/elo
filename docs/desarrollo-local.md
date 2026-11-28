@@ -81,7 +81,7 @@ cd backend
 uv run pytest -q
 ```
 
-Son más de 1.000 tests y corren en un par de minutos. No necesitan red, claves ni servicios externos: los
+Son más de 1.000 pruebas automáticas y corren en un par de minutos. No necesitan red, claves ni servicios externos: los
 fixtures de `backend/tests/conftest.py` arman una aplicación completa con relojes falsos, un LLM falso,
 cotizaciones fijas y bases temporales. Cubren:
 

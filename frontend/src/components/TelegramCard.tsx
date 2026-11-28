@@ -4,12 +4,13 @@ import { useEffect, useState } from "react";
 import { api, ApiError } from "../api";
 import type { TelegramInvite } from "../api/types";
 import { useStore } from "../store/AppStore";
-import { Button } from "./Button";
+import { telegramHref } from "../lib/telegramLink";
+import { Button, ButtonLink } from "./Button";
 import { useToast } from "./Toast";
 
 const POLL_MS = 3000;
 
-type Pending = { invite: TelegramInvite; qr: string };
+type Pending = { invite: TelegramInvite; href: string; qr: string };
 
 /**
  * Vincula el chat de Telegram de quien usa la cuenta (también en la demo): Elo le avisa ahí de cada corte y le pide
@@ -44,8 +45,11 @@ export function TelegramCard() {
     setWorking(true);
     try {
       const invite = await api.ownerInvite();
-      const qr = await QRCode.toDataURL(invite.url, { margin: 1, width: 192 });
-      setPending({ invite, qr });
+      // sin un t.me con token no hay a dónde llevar: se queda en «Conectar» en vez de mostrar un botón muerto
+      const href = telegramHref(invite.url);
+      if (!href) throw new ApiError(502, "BAD_INVITE", "El enlace de Telegram no es válido.");
+      const qr = await QRCode.toDataURL(href, { margin: 1, width: 192 });
+      setPending({ invite, href, qr });
     } catch (e) {
       toast(
         e instanceof ApiError && e.code === "TELEGRAM_DISABLED"
@@ -84,13 +88,9 @@ export function TelegramCard() {
               className="hidden shrink-0 rounded-md border border-border md:block"
             />
             <div className="flex flex-col items-start gap-2">
-              <Button
-                variant="primary"
-                icon={<ExternalLink size={16} aria-hidden />}
-                onClick={() => window.open(pending.invite.url, "_blank", "noopener,noreferrer")}
-              >
+              <ButtonLink variant="primary" href={pending.href} icon={<ExternalLink size={16} aria-hidden />}>
                 Abrir Telegram
-              </Button>
+              </ButtonLink>
               <p className="t-caption text-muted">
                 <span className="hidden md:inline">En la PC, escanea el código con tu celular. </span>
                 El enlace vence {pending.invite.expires_local}.

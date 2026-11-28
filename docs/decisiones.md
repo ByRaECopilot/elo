@@ -163,7 +163,7 @@ detrás de una frontera de imports comprobada por tests (decisión 10), y su reg
 append-only para no obligar a recrear el principal.
 
 **Costo.** Es más complejo que «ejecutar el reparto»: otro registro, otra política, otro archivo y varias
-llaves. Y **no se ha probado contra belo real**: está construida y probada contra un adaptador falso, así
+llaves. Y está **construida y probada con un adaptador simulado; nunca corrió contra belo, porque belo no concede escritura a apps de terceros (se pidió `vaults:write` y se concedió solo `vaults:read`)**, así
 que los nombres de herramientas, las respuestas y la variante del código se confirman en la primera prueba
 real, con el tope más bajo. Hasta entonces permanece apagada.
 

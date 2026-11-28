@@ -5,6 +5,7 @@ import { ExpenseBreakdown, ExpenseList } from "../components/Expenses";
 import { MonthSimple, YieldBlock } from "../components/MonthSimple";
 import { PageHeader, Screen } from "../components/Shell";
 import { monthTitle } from "../lib/format";
+import { spoken } from "../lib/spoken";
 import { useRouter } from "../router";
 import { useStore } from "../store/AppStore";
 
@@ -77,11 +78,14 @@ export function SummaryScreen() {
           <ul className="mt-2 divide-y divide-border">
             {month.team_payments?.map((s) => (
               <li key={`${s.beneficiary}-${s.purpose}`} className="flex items-start justify-between gap-3 py-3 t-small">
-                <span className="min-w-0">
+                <span className="sr-only">{spoken(s.beneficiary, s.purpose, s.debit.display)}</span>
+                <span aria-hidden className="min-w-0">
                   <span className="block font-semibold">{s.beneficiary}</span>
                   <span className="block text-muted">{s.purpose}</span>
                 </span>
-                <span className="money shrink-0 text-right font-bold">{s.debit.display}</span>
+                <span aria-hidden className="money shrink-0 text-right font-bold">
+                  {s.debit.display}
+                </span>
               </li>
             ))}
           </ul>
@@ -94,11 +98,12 @@ export function SummaryScreen() {
           <ul className="mt-2 divide-y divide-border">
             {month.support_by_purpose.map((s) => (
               <li key={`${s.beneficiary}-${s.purpose}`} className="flex items-start justify-between gap-3 py-3 t-small">
-                <span className="min-w-0">
+                <span className="sr-only">{spoken(s.beneficiary, s.purpose, s.debit.display, `equivale a ${s.pay.display}`)}</span>
+                <span aria-hidden className="min-w-0">
                   <span className="block font-semibold">{s.beneficiary}</span>
                   <span className="block text-muted">{s.purpose}</span>
                 </span>
-                <span className="money shrink-0 text-right font-bold">
+                <span aria-hidden className="money shrink-0 text-right font-bold">
                   {s.debit.display}
                   <span className="block t-caption font-medium text-muted">≈ {s.pay.display}</span>
                 </span>

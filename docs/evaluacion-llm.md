@@ -1,7 +1,7 @@
 # Evaluación del modelo en «Cuéntame tu plan»
 
 Esta página responde una pregunta: ¿cuánto acierta el modelo al convertir el texto de una persona en el borrador
-de su plan, y qué pasa cuando el texto trae una inyección? Los 900 y pico tests del repositorio usan un modelo
+de su plan, y qué pasa cuando el texto trae una inyección? Las más de 1.000 pruebas automáticas del repositorio usan un modelo
 falso; esta es la medición contra el modelo real.
 
 **Fecha:** 28-nov-2026 · **Modelo pedido:** `deepseek-chat` · **Modelo servido:** `deepseek-flash` (DeepSeek responde

@@ -261,7 +261,7 @@ Códigos con los que la política bloquea (parte del contrato): `VAULT_MOVES_DIS
 `OVER_FIRST_TIME_CAP`, `OVER_PER_MOVE_CAP`, `OVER_DAILY_CAP`, `OVER_MONTHLY_CAP`, `MOVE_IN_FLIGHT`,
 `BALANCE_UNKNOWN` e `INSUFFICIENT_BALANCE`.
 
-Lo que falta decir en voz alta: estas guardas están probadas con un adaptador falso. Los nombres de las
+Lo que falta decir en voz alta: la fase 2 está construida y probada con un adaptador simulado; nunca corrió contra belo, porque belo no concede escritura a apps de terceros (se pidió `vaults:write` y se concedió solo `vaults:read`); Elo no ha movido dinero real. Los nombres de las
 herramientas, la forma de las respuestas y la variante del código (escribirlo en Elo o aprobar en belo)
 los confirma la primera prueba real, con el tope de 1.00.
 
