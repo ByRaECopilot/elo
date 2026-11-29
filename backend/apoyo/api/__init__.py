@@ -15,11 +15,12 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from apoyo.domain import MandateRules, business_month, is_team_role, iso, parse_iso
+from apoyo.domain import MandateRules, business_month, iso, parse_iso
 from apoyo.domain.ports import WebActor
 from apoyo.domain.timeutil import local_stamp
 from apoyo.domain.types import ApoyoError
 from apoyo.ledger import sha256
+from apoyo.pipeline import ManualCutRefused
 
 from .deps import (
     ApiError,
@@ -32,10 +33,17 @@ from .deps import (
     require_session,
     require_session_csrf,
 )
+from .account_routes import router as account_router
+from .assistant_routes import router as assistant_router
 from .auth_routes import router as auth_router
+from .bag_routes import router as bag_router
 from .belo_routes import router as belo_router
+from .belo_write_routes import router as belo_write_router
+from .mandate_checks import mandate_issues, threshold_cooldown
 from .destinations import router as destinations_router
 from .expenses import router as expenses_router
+from .onboarding_routes import router as onboarding_router
+from .orders import router as orders_router
 from .presenter import Presenter
 from .vault_routes import router as vault_router
 from .telegram_routes import WEBHOOK_PATH
@@ -66,6 +74,7 @@ class CutBody(_Body):
 
 class DecisionBody(_Body):
     decision: Literal["approve", "reject"]
+    acceptance: str | None = Field(default=None, max_length=200)    # solo al aprobar una transferencia real a otra cuenta
 
 
 class PauseBody(_Body):
@@ -147,7 +156,7 @@ async def cut_detail(request: Request, cut_id: str, ctx: SessionCtx = Depends(re
     row = c.ledger.cut_run(cut_id)
     if row is None or row["space_id"] != ctx.space_id:
         raise ApiError(404, "NOT_FOUND", "No encontrado.")      # también si es de otro espacio: nunca 403
-    return await Presenter(c).cut_json(row)
+    return await Presenter(c).cut_json(row, twin=True)
 
 
 @router.get("/mandate")
@@ -196,12 +205,11 @@ async def health(request: Request) -> dict:
 
 
 # ---------------------------------------------------------------- demo
-def _require_simulated(c: Container, space_id: str, *, allow_real: bool = False) -> None:
-    """Los controles de la demo inyectan dinero simulado: no existen donde hay datos reales de belo. Solo «Simular
-    corte» se permite en un espacio real (allow_real): ahí el corte es siempre una propuesta y no mueve nada."""
+def _require_simulated(c: Container, space_id: str) -> None:
+    """Los controles de la demo inyectan dinero simulado: no existen donde hay datos reales de belo."""
     if c.controls is None or c.reader.provider != "simulated":
         raise ApiError(404, "NOT_FOUND", "No disponible.")
-    if not allow_real and c.real is not None and c.real.active(space_id):
+    if c.real is not None and c.real.active(space_id):
         raise ApiError(404, "NOT_FOUND", "No disponible.")
 
 
@@ -247,11 +255,14 @@ async def demo_cut(request: Request, body: CutBody | None = None,
                    ctx: SessionCtx = Depends(require_session_csrf)) -> dict:
     """«Simular corte en N»: registra la solicitud y despierta al scheduler, que corre el corte a su hora.
     En un espacio demo sin cobros por repartir, primero entra el cobro del cliente de EE. UU. (el mismo de
-    `/demo/collection`) para que el corte tenga algo que repartir; `collection` lo informa. Un espacio real no
-    lo recibe: su corte vacío sigue diciendo que no entraron cobros."""
+    `/demo/collection`) para que el corte tenga algo que repartir; `collection` lo informa. Con datos reales de belo no
+    existe (409): ahí el corte solo sale por «Repartir ahora», con sus guardas."""
     c = container_of(request)
     _demo_rate_limit(c, ctx)
-    _require_simulated(c, ctx.space_id, allow_real=True)
+    if c.real is not None and c.real.active(ctx.space_id):
+        # un corte con datos reales de belo puede ejecutar (asistente activo): solo pasa por «Repartir ahora», con sus guardas
+        raise ApiError(409, "DEMO_CUT_NOT_FOR_REAL", "Este corte de prueba no existe con tu belo real. Usa «Repartir ahora».")
+    _require_simulated(c, ctx.space_id)
     space = c.ledger.space(ctx.space_id)
     collection = None
     if space["kind"] == "demo" and not c.ledger.unplanned_incomes(ctx.space_id):
@@ -269,12 +280,36 @@ async def demo_cut(request: Request, body: CutBody | None = None,
     return out
 
 
+class RunNowBody(_Body):
+    accept_text: str | None = Field(default=None, max_length=200)    # «Acepto transferir XXX USDT a otras cuentas»
+
+
+@router.post("/cuts/run-now")
+async def run_cut_now(request: Request, body: RunNowBody | None = None,
+                      ctx: SessionCtx = Depends(require_session_csrf)) -> dict:
+    """«Repartir ahora»: el mismo corte del plan, ya (api-contract §4). Solo una cuenta real con plan firmado; la demo
+    sigue con `/demo/cut`. Corre `pipeline.run_cut` tal cual (guardián, topes, kill switch, aprobaciones, órdenes belo):
+    aquí solo están las guardas que lo frenan antes de registrar nada (`Pipeline.run_now`). Con «Asistente activo» el reparto
+    mueve dinero real y exige `accept_text` («Acepto transferir XXX USDT a otras cuentas», con el total de la vista previa)."""
+    c = container_of(request)
+    c.limiter.hit(f"cut-now:{ctx.space_id}", 20, 600)
+    try:
+        report = await c.pipeline.run_now(ctx.space_id, ctx.session_id, (body or RunNowBody()).accept_text)
+    except ManualCutRefused as refused:
+        raise ApiError(refused.status, refused.code, refused.message, refused.details) from None
+    p = Presenter(c)
+    row = c.ledger.cut_run(report.cut_run_id) if report.cut_run_id else None
+    return {"outcome": report.outcome, "error_code": report.error_code,
+            "cut": p.cut_brief(row) if row is not None else None, "next_cut": p.next_cut_json(ctx.space_id)}
+
+
 # ---------------------------------------------------------------- acciones de la persona
 @router.post("/approvals/{approval_id}/decision")
 async def decide(request: Request, approval_id: str, body: DecisionBody,
                  ctx: SessionCtx = Depends(require_session_csrf)) -> dict:
     c = container_of(request)
-    intent_id = await c.decider.decide(ctx.space_id, WebActor(ctx.session_id), approval_id, body.decision)
+    intent_id = await c.decider.decide(ctx.space_id, WebActor(ctx.session_id), approval_id, body.decision,
+                                      body.acceptance)
     return (await Presenter(c).intents_json([intent_id], ctx.space_id))[0]
 
 
@@ -310,47 +345,22 @@ async def sign_mandate(request: Request, body: SignBody, ctx: SessionCtx = Depen
         if order.index("support") < order.index("obligations") and \
                 "SUPPORT_BEFORE_OBLIGATIONS" not in body.acknowledged_warnings:
             details.append({"path": "priority_order", "code": "SUPPORT_BEFORE_OBLIGATIONS"})
-        # Un destino pendiente, retenido o reemplazado se acepta al firmar: el bloqueo es al enviar (política).
-        dest_ids = ({o.destination_id for o in rules.obligations} | {s.destination_id for s in rules.support}
-                    | {m.destination_id for m in rules.team})
-        own_space: set[str] = set()
-        for did in sorted(dest_ids):
-            d = L.destination(did)
-            if d is None or d["space_id"] != ctx.space_id:
-                details.append({"path": f"destination_id:{did}", "code": "UNREGISTERED_DESTINATION"})
-            else:
-                own_space.add(did)
-        for s in rules.support:
-            b = L.beneficiary(s.beneficiary_id)
-            if b is None or b["space_id"] != ctx.space_id:
-                details.append({"path": f"beneficiary_id:{s.beneficiary_id}", "code": "UNKNOWN_BENEFICIARY"})
-            elif is_team_role(b["relationship"]):      # un colaborador se paga desde «Tu equipo», no como apoyo familiar
-                details.append({"path": f"beneficiary_id:{s.beneficiary_id}", "code": "SUPPORT_BENEFICIARY_IS_TEAM"})
-            elif s.destination_id in own_space and L.destination(s.destination_id)["beneficiary_id"] != s.beneficiary_id:
-                details.append({"path": f"destination_id:{s.destination_id}", "code": "DESTINATION_BENEFICIARY_MISMATCH"})
-        for m in rules.team:
-            b = L.beneficiary(m.beneficiary_id)
-            if b is None or b["space_id"] != ctx.space_id:
-                details.append({"path": f"beneficiary_id:{m.beneficiary_id}", "code": "UNKNOWN_BENEFICIARY"})
-            elif not is_team_role(b["relationship"]):
-                details.append({"path": f"beneficiary_id:{m.beneficiary_id}", "code": "TEAM_BENEFICIARY_NOT_COLLABORATOR"})
-            elif m.destination_id in own_space and L.destination(m.destination_id)["beneficiary_id"] != m.beneficiary_id:
-                details.append({"path": f"destination_id:{m.destination_id}", "code": "DESTINATION_BENEFICIARY_MISMATCH"})
-        team_keys = [(m.beneficiary_id, m.project.casefold()) for m in rules.team]
-        if len(team_keys) != len(set(team_keys)):
-            details.append({"path": "team", "code": "DUPLICATE_KEY"})
-        for o in rules.obligations:
-            if o.destination_id in own_space and L.destination(o.destination_id)["kind"] != "biller":
-                details.append({"path": f"destination_id:{o.destination_id}", "code": "OBLIGATION_DESTINATION_KIND"})
-        keys = [o.key for o in rules.obligations]
-        if len(keys) != len(set(keys)):
-            details.append({"path": "obligations", "code": "DUPLICATE_KEY"})
-        if rules.cut_schedule.has_duplicates():
-            details.append({"path": "cut_schedule.rules", "code": "DUPLICATE_CUT_RULE"})
+        details += mandate_issues(L, ctx.space_id, rules)
         if details:
             raise ApiError(422, "MANDATE_INVALID", "El plan tiene reglas que no puedo firmar.", details)
+        now = c.clock()
+        wait_until = threshold_cooldown(L, ctx.space_id, rules, now)
+        if wait_until is not None:
+            tz = L.space(ctx.space_id)["timezone"]
+            raise ApiError(409, "THRESHOLD_COOLDOWN",
+                           f"Tu tope para pedir OK solo se puede cambiar una vez cada 24 horas. Podrás cambiarlo "
+                           f"desde el {local_stamp(wait_until, tz)} (hora de {tz.split('/')[-1].replace('_', ' ')}).",
+                           [{"path": "approval_threshold_minor", "code": "THRESHOLD_COOLDOWN",
+                             "available_at": iso(wait_until)}])
+        if rules.bag is None and cur is not None:       # volver a firmar el plan no apaga la bolsa: se quita con DELETE /bag
+            rules = rules.model_copy(update={"bag": MandateRules.from_json(cur["rules_json"]).bag})
         _, version = L.add_mandate(space_id=ctx.space_id, rules=rules, source="form", session_id=ctx.session_id,
-                                   now=c.clock())
+                                   now=now)
         return Presenter(c).mandate_json(ctx.space_id, L.latest_mandate(ctx.space_id))
 
 
@@ -369,9 +379,15 @@ def install(app: FastAPI) -> None:
     app.include_router(webhook_router)
     app.include_router(destinations_router)
     app.include_router(expenses_router)
+    app.include_router(orders_router)
     app.include_router(auth_router)
+    app.include_router(account_router)
     app.include_router(belo_router)
+    app.include_router(belo_write_router)
     app.include_router(vault_router)
+    app.include_router(bag_router)
+    app.include_router(assistant_router)
+    app.include_router(onboarding_router)
 
     @app.exception_handler(ApiError)
     async def _api_error(_: Request, exc: ApiError) -> JSONResponse:

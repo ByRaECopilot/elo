@@ -20,6 +20,7 @@ from apoyo.expenses import ExpenseService
 from apoyo.ledger import Ledger
 from apoyo.pipeline import Pipeline
 from apoyo.shortfall import ShortfallService
+from apoyo.bag import BagService
 
 from .activity import SessionActivity
 
@@ -33,13 +34,15 @@ class Scheduler:
     def __init__(self, pipeline: Pipeline, ledger: Ledger, settings: Settings, clock: Callable[[], datetime],
                  expenses: ExpenseService | None = None,
                  jobs: list[Callable[[], Awaitable[object]]] | None = None,
-                 shortfall: ShortfallService | None = None, activity: SessionActivity | None = None) -> None:
+                 shortfall: ShortfallService | None = None, activity: SessionActivity | None = None,
+                 bag: BagService | None = None) -> None:
         self.pipeline = pipeline
         self.ledger = ledger
         self.settings = settings
         self._clock = clock
         self._expenses = expenses
         self._shortfall = shortfall
+        self._bag = bag
         self._activity = activity or SessionActivity()
         self._jobs = list(jobs or [])        # trabajos periódicos que la composición inyecta (p. ej. sondear movimientos abiertos)
         self._task: asyncio.Task | None = None
@@ -90,6 +93,7 @@ class Scheduler:
             await self._run_schedule_cut(space_id)
         finally:
             await self._warn_shortfall(space_id)                     # con o sin corte, el aviso no depende de él
+            await self._night_of_elo(space_id)
 
     async def _warn_shortfall(self, space_id: str) -> None:
         """Avisa por Telegram de lo que no alcanzará a cubrirse; un fallo aquí no frena nada más."""
@@ -99,6 +103,15 @@ class Scheduler:
             await self._shortfall.notify_due(space_id)
         except Exception as exc:
             log.exception("scheduler_shortfall_failed type=%s", type(exc).__name__)
+
+    async def _night_of_elo(self, space_id: str) -> None:
+        """La bolsa de Elo (si la persona la fijó): la noche a su hora y el reporte de la mañana; un fallo no frena nada."""
+        if self._bag is None:
+            return
+        try:
+            await self._bag.tick(space_id)
+        except Exception as exc:
+            log.exception("scheduler_bag_failed type=%s", type(exc).__name__)
 
     async def _run_schedule_cut(self, space_id: str) -> None:
         L, pipeline = self.ledger, self.pipeline

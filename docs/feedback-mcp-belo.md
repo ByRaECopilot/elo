@@ -20,8 +20,8 @@
   saldos, movimientos, detalle de movimiento, alcancías, detalle de alcancía, contactos,
   detalle de contacto y direcciones de depósito.
 
-**Lo que más nos frenó**, en orden de impacto: la lista cerrada de redirect URIs en el
-registro dinámico (bloqueante para apps web), la falta de sandbox, la dificultad de cargar
+**Lo que más pesó**, en orden de impacto: la lista de redirect URIs del registro dinámico (en el
+hackathon solo vuelve a loopback, así que Elo usa un puente de operador), la falta de sandbox, la dificultad de cargar
 saldo desde Perú y la imposibilidad de descubrir las herramientas de escritura sin pedir
 permisos de escritura.
 
@@ -34,12 +34,12 @@ permisos de escritura.
 - **Evidencia:** registrar `https://elo.raulvergara.com/api/v1/belo/callback` devuelve
   `400 invalid_redirect_uri` con el mensaje «Redirect URIs must be http on the loopback
   interface, or an allowed https host or app scheme». La guía pública no menciona esta
-  restricción. Pedimos el alta del host por el grupo de la hackathon.
-- **Impacto para quien integra:** una app web desplegada no puede conectar usuarios reales
-  hasta que alguien de belo agregue su host. Se descubre tarde, al primer intento de conexión,
-  y bloquea la demo de punta a punta.
-- **Sugerencia:** documentar la restricción en la guía; publicar un proceso de alta de hosts
-  para participantes (formulario o canal con tiempo de respuesta), o permitir hosts verificados
+  restricción. En el hackathon belo trabaja con los accesos que hay: logins que vuelven a una app local.
+- **Cómo lo resolvimos:** Elo se conecta con un puente de operador (cliente loopback en la PC del dueño). La
+  conexión desde la web está construida y funciona sin cambios si el dominio se habilita.
+- **Impacto para quien integra:** una app web desplegada no conecta a otras personas con el registro
+  dinámico actual; se descubre al primer intento de conexión.
+- **Sugerencia (para después del hackathon):** documentar la restricción en la guía, o permitir hosts verificados
   por dominio (por ejemplo, con un registro DNS o un archivo en `/.well-known/`).
 
 ### 2. No hay ambiente de pruebas (sandbox)
@@ -47,8 +47,8 @@ permisos de escritura.
 - **Problema:** no existe cuenta de prueba ni saldo ficticio para probar herramientas de
   escritura.
 - **Evidencia:** para leer datos reales tuvimos que cargar saldo real a la cuenta del autor, y una
-  prueba de «mover a alcancía» tendría que hacerse con ese dinero real. Elo no movió dinero: la escritura
-  no se concede a apps de terceros (ver el hallazgo añadido al final), así que la fase 2 quedó
+  prueba de «mover a alcancía» tendría que hacerse con ese dinero real. Elo no movió dinero: no existe
+  un permiso de belo para escribir en alcancías (ver el hallazgo añadido al final), así que la fase 2 quedó
   construida y probada con un adaptador simulado, sin correr nunca contra belo.
 - **Impacto para quien integra:** cada prueba de escritura tendría costo y riesgo reales. Eso
   empuja a probar menos, justo en las operaciones que más conviene probar.
@@ -115,7 +115,7 @@ permisos de escritura.
 
 ## Lo que haríamos con más herramientas
 
-Elo hoy lee y propone; con escrituras disponibles (y siempre con la confirmación por código
+Elo hoy lee y propone; con las escrituras que belo ofrece (y siempre con la confirmación por código
 como freno), podríamos cerrar el ciclo del apoyo familiar:
 
 - **Transferir para el apoyo familiar.** Enviar el monto acordado a un contacto, con el
@@ -130,9 +130,15 @@ como freno), podríamos cerrar el ciclo del apoyo familiar:
 Gracias al equipo de belo por abrir el MCP y por la apertura en el grupo. Si algún hallazgo
 no se reproduce de su lado, con gusto compartimos más detalle.
 
-## Hallazgo añadido (28-nov-2026, 13:05): la escritura no se concede a apps de terceros
+## Hallazgo añadido (28-nov-2026, 13:05): lo que ofrece de verdad la pantalla de consentimiento
 
-- **Problema:** al pedir `vaults:read vaults:write` en el registro dinámico, la pantalla de consentimiento muestra solo «Ver las alcancías y lo que rindió cada una», y el canje del code devuelve `scope: vaults:read`. El permiso de escritura se descarta sin aviso.
-- **Evidencia:** consentimiento y canje reales con la cuenta del autor (flujo loopback con PKCE). Una app no puede depositar ni en una alcancía propia del usuario.
-- **Impacto para quien integra:** no se puede probar ninguna operación que mueva dinero, aunque el usuario quiera darle el permiso. Elo tiene construido el depósito a alcancía con doble firma, topes y el código por correo de belo, pero queda apagado.
-- **Sugerencia:** documentar qué scopes de escritura se conceden y a quién, y ofrecer un camino de verificación de apps para la hackathon (o un sandbox) para que el usuario pueda autorizar escrituras acotadas, por ejemplo solo `vaults:write` hacia alcancías propias.
+Corrección: una versión anterior de este hallazgo decía que belo no concede escritura a apps de terceros. Es falso. La pantalla de consentimiento real de belo (vista desde claude.ai, app no verificada) lo muestra completo.
+
+- **Qué ofrece belo para consultar:** saldo y datos de la cuenta; contactos guardados; depósitos y datos para depositar; buscar destinatarios de Pix y ver el precio de un pago; historial de transacciones; ver las transferencias; ver las alcancías y lo que rindió cada una.
+- **Qué ofrece para operar con tu cuenta (desmarcadas por defecto):** hacer pagos con Pix; convertir entre monedas; enviar transferencias. La guía de belo lo dice así: cada operación que mueve plata la apruebas tú en belo, con un código que llega por correo.
+- **Qué no existe:** un permiso para mover dinero a una alcancía. Al pedir `vaults:read vaults:write` en el registro dinámico, la pantalla muestra solo «Ver las alcancías y lo que rindió cada una» y el canje del code devuelve `scope: vaults:read`. La pantalla no muestra escritura sobre alcancías en ningún momento.
+- **Qué falla de verdad:** pedir un permiso que no existe se descarta sin aviso. Un error `invalid_scope`, o la lista de scopes en los metadatos, ahorraría el viaje al usuario.
+- **Impacto para quien integra:** la fase de Elo «mover a alcancía» no tiene un permiso de belo que la habilite. Lo que sí existe (Pix, convertir, enviar transferencias) se prueba con dinero real, porque no hay sandbox (hallazgo 2).
+- **Lo que funciona hoy:** lectura completa y escritura (Pix, convertir, transferir) con el puente de operador; el titular aprueba en la app de belo, que le manda una notificación.
+- **Lecturas que aún no usamos:** las transferencias y el precio o los destinatarios de Pix.
+- **Sugerencia:** publicar el nombre de cada scope junto con la herramienta que habilita y el texto que ve el usuario, y avisar con `invalid_scope` cuando se pide uno que no existe.

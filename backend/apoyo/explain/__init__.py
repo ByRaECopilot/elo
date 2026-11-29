@@ -5,9 +5,11 @@ El modelo no interviene: lo que se muestra es la plantilla, y los tests comparan
 
 from __future__ import annotations
 
+from decimal import ROUND_HALF_UP, Decimal
+
 from pydantic import BaseModel
 
-from apoyo.domain import CutSchedule, MandateRules, MonthEndCut, MonthlyDayCut, Money, WeeklyCut
+from apoyo.domain import CutSchedule, TwinReference, MandateRules, MonthEndCut, MonthlyDayCut, Money, SavingAdvice, WeeklyCut
 from apoyo.domain.texts import RULE_TEXT
 from apoyo.domain.timeutil import MONTH_NAMES_ES
 
@@ -27,9 +29,13 @@ class ExplanationFields(BaseModel):
     window: str | None = None            # «15 min»
     goal_progress: str | None = None
     fx_note: str | None = None
+    saving_advice: str | None = None     # `saving_advice_text` ya armado
 
 
 PROPOSAL_NOTE = "Elo propone; todavía no mueve dinero en tu belo."
+ADVICE_NOTE = "Elo propone; no mueve dinero."
+CONNECT_TEXT = "Conecta tu belo para que te diga en qué alcancía rinde más tu ahorro."
+YIELD_CAVEAT = "estimado; la tasa es variable y puede bajar"
 TEAM_SAVINGS_NOTE = "Lo pagué por belo, sin pasar por una transferencia bancaria."
 
 
@@ -52,6 +58,16 @@ def render(f: ExplanationFields) -> str:
     if t == "support.pending_approval":
         return (f"Preparé {f.amount_local} ({f.amount_usd}) para {f.beneficiary}{_opt(' (', f.purpose, ')')}. "
                 f"{f.rule_text} Queda reservado; si no respondes antes de las {f.expires_local}, no se envía.")
+    if t.startswith("order."):
+        to = f.beneficiary or f.counterpart
+        what = f"{f.amount_local}{_opt(' (', _differs(f.amount_usd, f.amount_local, f.fx_note), ')')} a {to}{_opt(' para ', f.purpose)}"
+        if t == "order.pending_approval":
+            return (f"Armé el pago que pediste: {what}. Nada sale sin tu OK; si no respondes antes de las "
+                    f"{f.expires_local}, no se envía.")
+        if t == "order.executed":
+            return f"Pagué {what}, como pediste y aprobaste tú."
+        if t == "order.proposed":
+            return f"Propongo pagar {what}, como pediste. {PROPOSAL_NOTE}"
     if t == "team.executed":
         return (f"Pagué {f.amount_local}{_opt(' (', _differs(f.amount_usd, f.amount_local, f.fx_note), ')')} a "
                 f"{f.beneficiary} por el {f.purpose}. {TEAM_SAVINGS_NOTE} {f.rule_text}")
@@ -64,7 +80,7 @@ def render(f: ExplanationFields) -> str:
                 f"{f.beneficiary} por el {f.purpose}. {PROPOSAL_NOTE}")
     if t == "savings.executed":
         return (f"Aparté {f.amount_usd} en dólares digitales en {f.counterpart}{_opt(' (', f.goal_progress, ')')}. "
-                "El rendimiento es variable y puede bajar: no está garantizado.")
+                f"El rendimiento es variable y puede bajar: no está garantizado.{_opt(' ', f.saving_advice)}")
     if t == "own_payment.proposed":
         return f"Propongo pagar {f.amount_local} ({f.amount_usd}) a {f.counterpart}: {f.reason}. {PROPOSAL_NOTE}"
     if t == "support.proposed":
@@ -73,7 +89,7 @@ def render(f: ExplanationFields) -> str:
     if t == "savings.proposed":
         return (f"Propongo apartar {f.amount_usd} en dólares digitales en {f.counterpart}"
                 f"{_opt(' (', f.goal_progress, ')')}. El rendimiento es variable y puede bajar: no está garantizado. "
-                f"{PROPOSAL_NOTE}")
+                f"{_opt('', f.saving_advice, ' ')}{PROPOSAL_NOTE}")
     if t == "any.proposal_expired":
         return f"La propuesta de {f.amount_local} para {f.counterpart} venció con el mes. No se movió nada en tu belo."
     if t == "any.blocked":
@@ -89,6 +105,108 @@ def render(f: ExplanationFields) -> str:
     if t == "any.queued":
         return f"Preparé {f.amount_local} ({f.amount_usd}) hacia {f.counterpart}. {f.rule_text}"
     raise ValueError(f"plantilla desconocida: {t}")
+
+
+def rate_text(rate_pct: Decimal) -> str:
+    """3,33 % · 3 % · 3,50 %: dos decimales cuando no es entera; la cuenta usa la tasa exacta, esto solo la muestra."""
+    shown = rate_pct.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    whole, frac = divmod(int(shown * 100), 100)
+    return f"{whole} %" if frac == 0 else f"{whole},{frac:02d} %"
+
+
+def _positive(cost_pct: Decimal | None) -> Decimal | None:
+    """El costo redondeado a centésimas si es mayor que cero; si no, None. Un costo que no es positivo no se muestra como cifra:
+    ni «0 %» ni «menos de 0,01 %», porque eso sugeriría un cambio gratis."""
+    if cost_pct is None:
+        return None
+    shown = cost_pct.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return shown if shown > 0 else None
+
+
+def belo_fx_cost_sentence(cost_pct: Decimal | None) -> str | None:
+    """«Cambiar te costaría ~2,46 % hoy (…)»: lo que separa el precio de compra y de venta de belo (su API pública de precios)
+    del precio medio, para un cambio DENTRO de belo. None si no hay un costo positivo: quien llama usa su texto de respaldo."""
+    shown = _positive(cost_pct)
+    if shown is None:
+        return None
+    return (f"Cambiar te costaría ~{rate_text(shown)} hoy (precio público de belo, compra contra venta; "
+            "belo te muestra el costo final antes de confirmar).")
+
+
+POOL_COSTS_MISSING = "No calculo cuánto costaría moverlo: faltan el cambio, el retiro de belo y el gas de Arbitrum."
+
+
+def pool_cost_sentence(cost_pct: Decimal | None) -> str:
+    """El costo de cambiar en el pool de Curve (fuera de belo), que es solo una parte de mover el ahorro a Twin: no incluye el
+    retiro de belo ni el gas de Arbitrum. Sin un costo positivo no da cifra y dice qué falta."""
+    shown = _positive(cost_pct)
+    if shown is None:
+        return POOL_COSTS_MISSING
+    return (f"Cambiar en el pool de Curve costaría ~{rate_text(shown)} hoy (cotización de referencia en la red, solo la ida), "
+            "sin contar el retiro de belo ni el gas de Arbitrum.")
+
+
+def _small_pct(value: Decimal) -> str:
+    return "menos de 0,01 %" if value < Decimal("0.01") else f"~{rate_text(value)}"
+
+
+TWIN_DOWN = "No pude consultar Twin ahora, así que esta propuesta es solo con tus alcancías de belo."
+
+
+def twin_comparison_text(advice: SavingAdvice) -> str:
+    """Lo que dice Elo de Twin al lado de la propuesta de belo. Es una referencia de un protocolo de terceros (variable,
+    sin garantía), no una recomendación: la propuesta no cambia y mover el ahorro exige salir de belo, a decisión de la
+    persona. Sin lectura de Twin lo dice y no inventa ninguna cifra."""
+    if advice.twin is None or advice.vault is None:
+        return ""
+    ref: TwinReference | None = advice.twin.reference
+    if ref is None or ref.vault is None:
+        return TWIN_DOWN
+    v = advice.vault
+    versus = f" frente a {rate_text(v.rate_pct)} en tu alcancía «{v.name}» de belo" if v.rate_pct is not None else ""
+    text = f"En Twin ({ref.token}) el vault rinde hoy {_small_pct(ref.vault.vault_apy_pct)}{versus}"
+    if ref.vault.lent_share_pct < 50:
+        lent = ("hoy casi nada está prestado" if ref.vault.market_apy_pct is None
+                else f"solo {_small_pct(ref.vault.lent_share_pct)} de lo depositado está prestado; donde se presta, "
+                     f"paga {_small_pct(ref.vault.market_apy_pct)}")
+        text += f" ({lent})"
+    text += (f". Es DeFi de terceros: el rendimiento es variable, no está garantizado y puede bajar o perderse, y está en "
+             f"{ref.token}, no en dólares.")
+    return text + f" {pool_cost_sentence(ref.pool_cost_pct)} Para moverlo hace falta salir de belo: tú decides."
+
+
+def saving_advice_text(advice: SavingAdvice, *, note: bool = True) -> str:
+    """Dónde propone Elo poner el ahorro y por qué, en una frase; la estimación va rotulada como tal. Nunca promete
+    rendimiento. Con `note` cierra diciendo que Elo propone y no mueve dinero (quien ya lo dice, lo pide en False).
+    La moneda de la alcancía es la que lee belo."""
+    amount = Money(advice.amount_minor, "USD").display
+    v = advice.vault
+    tail = f" {ADVICE_NOTE}" if note else ""
+    if advice.kind == "connect":
+        return CONNECT_TEXT
+    if v is None:
+        return f"No tienes una alcancía en dólares en belo: te propongo crear una y poner ahí {amount}.{tail}"
+    detail = ", ".join(x for x in (v.currency, f"{rate_text(v.rate_pct)} anual" if v.rate_pct is not None else None) if x)
+    if advice.kind == "goal":
+        why = "es la de tu meta y está en dólares, como tu ahorro"
+    elif advice.compared > 1:
+        why = "tiene la tasa más alta de tus alcancías en dólares"
+    else:
+        why = "es tu alcancía en dólares, como tu ahorro"
+    text = f"Te propongo poner {amount} en tu alcancía «{v.name}» ({detail}): {why}."
+    est = advice.monthly_estimate_minor
+    if est is None:
+        text += " No pude leer su tasa, así que no estimo el rendimiento."
+    elif est == 0 and advice.amount_minor > 0 and v.rate_pct:
+        text += f" Rendiría menos de USD 0,01 al mes ({YIELD_CAVEAT})."
+    else:
+        text += f" Rendiría ~{Money(est, 'USD').display} al mes ({YIELD_CAVEAT})."
+    b = advice.better
+    if b is not None and b.rate_pct is not None:
+        bdetail = ", ".join(y for y in (b.currency, rate_text(b.rate_pct)) if y)
+        text += f" «{b.name}» rinde más ({bdetail}), pero no es la de tu meta: si prefieres rendimiento, cámbialo tú."
+    twin = twin_comparison_text(advice)
+    return text + (f" {twin}" if twin else "") + tail
 
 
 def pct_text(bps: int) -> str:

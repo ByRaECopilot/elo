@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 
 from apoyo.belo import DemoControls
-from apoyo.domain import MandateRules
+from apoyo.domain import BagRule, MandateRules, Vault
 from apoyo.ledger import Ledger
 
 PERSONAS = {
@@ -25,6 +26,14 @@ DEMO_CARD_PURCHASES: tuple[tuple[str, int], ...] = (("Taxi", 2_500), ("Supermerc
 DEMO_CARD_CURRENCY = "PEN"
 # Lo que Lucía le debe a Arjun por el proyecto con la agencia de EE. UU. (USD 250,00; supera el umbral de OK de USD 100).
 TEAM_DEMO_AMOUNT_MINOR = 25_000
+
+
+# Alcancías simuladas de Lucía (solo se muestran para la recomendación de dónde ahorrar; no mueven nada). La de la meta
+# rinde menos que la flexible a propósito: la recomendación explica por qué gana la de la meta.
+DEMO_VAULTS: tuple[Vault, ...] = (
+    Vault("Viaje a Rosario", "USDC", Decimal("2.32"), Decimal("540")),
+    Vault("Fondo flexible", "USDT", Decimal("3.33"), Decimal("120")),
+)
 
 
 def persona_info(persona_key: str, owner_name: str | None = None) -> dict[str, str]:
@@ -96,3 +105,8 @@ async def seed_persona(ledger: Ledger, controls: DemoControls, space_id: str, no
     })
     ledger.add_mandate(space_id=space_id, rules=rules, source="preset", session_id=None, now=now)
     await controls.seed_space(space_id, "demo_default")
+
+
+# La bolsa de ejemplo que firma «Simular noche de Elo» cuando la demo todavía no tiene una: USD 100, perfil moderado,
+# sobre las alcancías de arriba. Sin ese botón el plan de Lucía no trae bolsa y todas sus cifras quedan como están.
+DEMO_BAG = BagRule(amount_minor=10_000, profile="moderate")

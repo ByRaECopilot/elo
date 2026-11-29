@@ -6,6 +6,7 @@ import { useAuth } from "../auth/AuthContext";
 import { Button } from "./Button";
 import { Skeleton } from "./feedback";
 import { StatusBadge, type BadgeStatus } from "./StatusBadge";
+import { useCapabilities } from "../lib/useCapabilities";
 import { useToast } from "./Toast";
 
 /** Centavos -> «1,00». Los montos de este camino son enteros del servidor: aquí solo se les pone la coma. */
@@ -316,6 +317,7 @@ function VaultPicker({ onPinned }: { onPinned: (v: VaultOption[]) => void }) {
  */
 export function VaultMoveCard() {
   const { kind } = useAuth();
+  const { can } = useCapabilities();
   const [ov, setOv] = useState<VaultMovesOverview | null>(null);
   const [hidden, setHidden] = useState(false);
   const live = useRef<VaultMove | null>(null);
@@ -328,9 +330,10 @@ export function VaultMoveCard() {
     }
   }, []);
 
+  const offered = kind === "owner" && can("write_vault_deposit");
   useEffect(() => {
-    if (kind === "owner") void load();
-  }, [kind, load]);
+    if (offered) void load();
+  }, [offered, load]);
 
   const current = ov?.moves.find((m) => !FINAL.has(m.status) || m.id === live.current?.id) ?? null;
   const currentId = current?.id;
@@ -356,7 +359,7 @@ export function VaultMoveCard() {
     });
   }
 
-  if (kind !== "owner" || hidden) return null;
+  if (!offered || hidden) return null;
   if (!ov) return <Skeleton className="mb-4 h-24" />;
   if (!ov.link_present) return null;
 

@@ -9,11 +9,11 @@ import { EditSheet, type Field } from "./EditSheet";
 
 export type RegisterKind = "biller" | "person" | "collaborator";
 
-const required = (msg: string) => (v: string) => (v.trim() ? null : msg);
+export const required = (msg: string) => (v: string) => (v.trim() ? null : msg);
 // El servidor exige al menos 4 letras y descarta las triviales («1234», «abcd»); aquí se avisa lo primero sin viajar.
-const secretWord = (v: string) =>
+export const secretWord = (v: string) =>
   (v.match(/\p{L}/gu) ?? []).length >= 4 ? null : "Elige una palabra de al menos 4 letras (no solo números).";
-const KINDS: { value: DestinationKind; label: string }[] = [
+export const KINDS: { value: DestinationKind; label: string }[] = [
   { value: "bank_account", label: "Cuenta bancaria" },
   { value: "phone", label: "Celular" },
   { value: "belo_tag", label: "Usuario de belo" },
@@ -37,6 +37,16 @@ const PERSON_FIELDS: Field[] = [
   {
     name: "address",
     label: "Cuenta, celular o usuario de belo (colaborador: su usuario de belo o dirección USDT)",
+    labelFor: (all) =>
+      isTeamRole(all.relationship)
+        ? "Su usuario de belo o dirección USDT"
+        : all.kind === "bank_account"
+          ? "Número de cuenta bancaria"
+          : all.kind === "phone"
+            ? "Número de celular"
+            : all.kind === "belo_tag"
+              ? "Usuario de belo"
+              : "Cuenta, celular o usuario de belo (colaborador: su usuario de belo o dirección USDT)",
     kind: "text",
     validate: required("Escribe dónde recibe."),
   },

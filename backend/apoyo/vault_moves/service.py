@@ -44,6 +44,7 @@ from .policy import (
     SourceFacts,
     Verdict,
     evaluate_vault_move,
+    scope_allowed,
 )
 from .ports import BalanceSource, SourceReader, minor_to_decimal
 from .state import Derived, derive_from_store
@@ -126,6 +127,12 @@ class VaultMoveService:
     # ------------------------------------------------------------------------------------------ acceso
     def enabled_for(self, space_id: str, kind: str) -> bool:
         return self.cfg.enabled and kind == "owner" and space_id == self.cfg.space_id
+
+    def can_write_deposit(self, space_id: str, kind: str) -> bool:
+        """Capacidad `write_vault_deposit`: la función está encendida para el espacio Y hay un vínculo de escritura vigente
+        con el permiso de alcancías (un vínculo importado con `--discovery` no lo trae)."""
+        return (self.enabled_for(space_id, kind) and self.link.present(space_id) and not self.link.expired(space_id)
+                and scope_allowed(self.link.scope(space_id)))
 
     def _require_enabled(self, space_id: str) -> None:
         kind = self.sources.space_kind(space_id)

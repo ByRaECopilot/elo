@@ -28,7 +28,8 @@ from urllib.parse import urlencode
 import httpx
 from cryptography.fernet import Fernet, InvalidToken
 
-from apoyo.domain import iso, parse_iso
+from apoyo.domain import READ_CAPABILITIES, CapabilitySet, WalletCapabilities, iso, parse_iso
+from apoyo.domain.purge import purge_rows
 from apoyo.domain.sqlite_lock import LockedConnection
 
 from . import mcp_normalize as norm
@@ -40,6 +41,9 @@ RESOURCE_METADATA_URL = "https://b2b.belo.app/.well-known/oauth-protected-resour
 SCOPE = "account:read transactions:read vaults:read contacts:read deposits:read offline_access"
 CLIENT_NAME = "Elo"
 PENDING_TTL = timedelta(minutes=10)
+WRITE_STATE_PREFIX = "w."                  # el `state` del flujo de escritura: no se confunde con el de lectura
+PASTE_PENDING_TTL = timedelta(minutes=5)   # sin cookie que ate el navegador, la ventana para engañar a alguien es más corta
+WRITE_PENDING_TTL = timedelta(minutes=5)   # el permiso de escritura caduca igual en los dos modos
 REFRESH_MARGIN = timedelta(seconds=60)
 HTTP_TIMEOUT_S = 15.0
 READ_TIMEOUT_S = 25.0
@@ -54,6 +58,27 @@ READ_TOOLS = {
 # Permiso que pide cada herramienta que no es de las tres primeras (las que ya tenía todo vínculo).
 TOOL_SCOPES = {"vault": "vaults:read", "contacts": "contacts:read", "contact": "contacts:read",
                "deposit_addresses": "deposits:read", "transaction": "transactions:read"}
+# Qué capacidad de billetera da cada permiso del vínculo. El vínculo es de lectura: ningún permiso aquí da `transfer`,
+# `swap` ni `write_vault_deposit` (las escrituras viven en el vínculo de escritura, aparte).
+SCOPE_CAPABILITIES: dict[str, frozenset[WalletCapabilities]] = {
+    "account:read": frozenset({WalletCapabilities.READ_BALANCES}),
+    "transactions:read": frozenset({WalletCapabilities.READ_TRANSACTIONS}),
+    "vaults:read": frozenset({WalletCapabilities.READ_VAULTS, WalletCapabilities.READ_VAULT_YIELDS}),
+    "contacts:read": frozenset({WalletCapabilities.READ_CONTACTS}),
+    "deposits:read": frozenset({WalletCapabilities.READ_DEPOSIT_ADDRESSES}),
+}
+
+
+def capabilities_from_scopes(granted: set[str] | None) -> CapabilitySet:
+    """Capacidades de lectura que dan los permisos concedidos. Sin permisos guardados (`None`) se asume el conjunto
+    pedido al conectar, igual que `_require`: se intenta y la respuesta de belo dice lo que falta."""
+    if granted is None:
+        return READ_CAPABILITIES
+    return frozenset().union(*(caps for scope, caps in SCOPE_CAPABILITIES.items() if scope in granted))
+
+
+# Verdadero mientras ningún permiso pedido escriba: lo que la pantalla puede afirmar sobre el acceso que se concede.
+READ_ONLY_SCOPE = not any(":write" in s for s in SCOPE.split())
 DEPOSIT_CURRENCIES = ("USDT", "USDC")
 _DENIED_RE = re.compile(r"permission|scope|forbidden|unauthori[sz]ed|insufficient|access denied|unknown tool|no such tool"
                         r"|invalid tool|tool.{0,30}not (?:found|available)", re.IGNORECASE)
@@ -65,6 +90,10 @@ class BeloLinkError(Exception):
 
 class SiteNotEnabled(BeloLinkError):
     """belo rechazó el registro por `invalid_redirect_uri`: todavía no habilita el host de este sitio. Reintentar no sirve."""
+
+
+class StateInvalid(BeloLinkError):
+    """El `state` no existe, venció, ya se usó o es de otro espacio."""
 
 
 class PermissionMissing(BeloLinkError):
@@ -115,6 +144,10 @@ CREATE TABLE IF NOT EXISTS belo_oauth_pending (state_hash TEXT PRIMARY KEY, spac
   verifier_enc TEXT NOT NULL, nonce_hash TEXT NOT NULL, redirect_uri TEXT NOT NULL, expires_at TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS belo_link (space_id TEXT PRIMARY KEY, tokens_enc TEXT NOT NULL,
   updated_at TEXT NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS belo_paste_identity (space_id TEXT PRIMARY KEY, email_hash TEXT NOT NULL,
+  updated_at TEXT NOT NULL) STRICT;
+CREATE TABLE IF NOT EXISTS belo_identity (space_id TEXT PRIMARY KEY, belotag TEXT NOT NULL,
+  updated_at TEXT NOT NULL) STRICT;
 """
 
 
@@ -132,11 +165,17 @@ def _h(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+def email_hash(email: str, salt: str) -> str:
+    """Huella con sal del email en minúsculas: es lo único que se guarda de él (nunca el texto) y nunca va al log."""
+    return _h(f"{salt}:belo-paste:{email.strip().lower()}")
+
+
 @dataclass(frozen=True)
 class Pending:
     space_id: str
     verifier: str
     redirect_uri: str
+    scope: str | None = None      # solo el flujo de ESCRITURA: los permisos con que se pidió (viajan cifrados con el verifier)
 
 
 class LinkStore:
@@ -156,13 +195,13 @@ class LinkStore:
     def save_client(self, redirect_uri: str, client_id: str, now: datetime) -> None:
         self.conn.execute("INSERT OR REPLACE INTO belo_oauth_client VALUES(?,?,?)", (redirect_uri, client_id, iso(now)))
 
-    def put_pending(self, state: str, nonce: str, p: Pending, now: datetime) -> None:
+    def put_pending(self, state: str, nonce: str, p: Pending, now: datetime, ttl: timedelta = PENDING_TTL) -> None:
         with self.conn.lock:
             self.conn.execute("DELETE FROM belo_oauth_pending WHERE expires_at < ?", (iso(now),))
             self.conn.execute(
                 "INSERT INTO belo_oauth_pending VALUES(?,?,?,?,?,?)",
-                (_h(state), p.space_id, self._cipher.encrypt({"v": p.verifier}), _h(nonce), p.redirect_uri,
-                 iso(now + PENDING_TTL)))
+                (_h(state), p.space_id, self._cipher.encrypt({"v": p.verifier, "scope": p.scope}), _h(nonce),
+                 p.redirect_uri, iso(now + ttl)))
 
     def pop_pending(self, state: str, nonce: str, now: datetime) -> Pending | None:
         """De un solo uso: el `state` se consume aunque la comprobación falle."""
@@ -173,7 +212,23 @@ class LinkStore:
             self.conn.execute("DELETE FROM belo_oauth_pending WHERE state_hash=?", (_h(state),))
         if parse_iso(row["expires_at"]) < now or not secrets.compare_digest(row["nonce_hash"], _h(nonce)):
             return None
-        return Pending(row["space_id"], self._cipher.decrypt(row["verifier_enc"])["v"], row["redirect_uri"])
+        return self._pending_of(row)
+
+    def pop_pending_for_space(self, state: str, space_id: str, now: datetime) -> Pending | None:
+        """Como `pop_pending`, para el modo de dirección pegada: ese `state` lo liga la sesión (el espacio que lo pide),
+        no una cookie del navegador. El `state` de otro espacio se rechaza sin consumirlo: pedirlo no lo gasta."""
+        with self.conn.lock:
+            row = self.conn.execute("SELECT * FROM belo_oauth_pending WHERE state_hash=?", (_h(state),)).fetchone()
+            if row is None or row["space_id"] != space_id:
+                return None
+            self.conn.execute("DELETE FROM belo_oauth_pending WHERE state_hash=?", (_h(state),))
+        if parse_iso(row["expires_at"]) < now:
+            return None
+        return self._pending_of(row)
+
+    def _pending_of(self, row) -> Pending:
+        blob = self._cipher.decrypt(row["verifier_enc"])
+        return Pending(row["space_id"], blob["v"], row["redirect_uri"], blob.get("scope"))
 
     def save_tokens(self, space_id: str, tokens: dict, now: datetime) -> None:
         """`tokens` lleva además `client_id` y `redirect_uri`: el vínculo recuerda con qué cliente se obtuvo y se renueva
@@ -185,11 +240,38 @@ class LinkStore:
         row = self.conn.execute("SELECT tokens_enc FROM belo_link WHERE space_id=?", (space_id,)).fetchone()
         return self._cipher.decrypt(row["tokens_enc"]) if row else None
 
+    def set_email_hash(self, space_id: str, digest: str | None, now: datetime) -> None:
+        """Huella del email verificado con que entró la persona; `None` (email ausente o sin verificar) la borra."""
+        if digest is None:
+            self.conn.execute("DELETE FROM belo_paste_identity WHERE space_id=?", (space_id,))
+        else:
+            self.conn.execute("INSERT OR REPLACE INTO belo_paste_identity VALUES(?,?,?)", (space_id, digest, iso(now)))
+
+    def email_hash_of(self, space_id: str) -> str | None:
+        row = self.conn.execute("SELECT email_hash FROM belo_paste_identity WHERE space_id=?", (space_id,)).fetchone()
+        return row["email_hash"] if row else None
+
     def has_link(self, space_id: str) -> bool:
         return self.conn.execute("SELECT 1 FROM belo_link WHERE space_id=?", (space_id,)).fetchone() is not None
 
     def delete_link(self, space_id: str) -> None:
-        self.conn.execute("DELETE FROM belo_link WHERE space_id=?", (space_id,))
+        with self.conn.lock:
+            self.conn.execute("DELETE FROM belo_link WHERE space_id=?", (space_id,))
+            self.conn.execute("DELETE FROM belo_identity WHERE space_id=?", (space_id,))   # lo leído de esa cuenta se va con el vínculo
+
+    def save_belotag(self, space_id: str, belotag: str, now: datetime) -> None:
+        """El belotag de la cuenta vinculada (un identificador público, no un secreto), guardado junto al vínculo."""
+        self.conn.execute("INSERT OR REPLACE INTO belo_identity VALUES(?,?,?)", (space_id, belotag, iso(now)))
+
+    def belotag_of(self, space_id: str) -> str | None:
+        row = self.conn.execute("SELECT belotag FROM belo_identity WHERE space_id=?", (space_id,)).fetchone()
+        return row["belotag"] if row else None
+
+    def purge_space(self, space_id: str) -> dict[str, int]:
+        """Borrado de cuenta: el vínculo con sus tokens, la huella del email y los `state` OAuth en vuelo del espacio."""
+        s = (space_id,)
+        return purge_rows(self.conn, [("belo_link", "space_id=?", s), ("belo_paste_identity", "space_id=?", s),
+                                      ("belo_oauth_pending", "space_id=?", s)])
 
 
 # ---------------------------------------------------------------------------------------------------- OAuth
@@ -210,11 +292,21 @@ def _https(url: Any) -> str:
 class BeloOAuth:
     def __init__(self, store: LinkStore, clock: Callable[[], datetime],
                  http_factory: Callable[[], httpx.AsyncClient] | None = None,
-                 metadata_url: str = RESOURCE_METADATA_URL) -> None:
+                 metadata_url: str = RESOURCE_METADATA_URL, fixed_client_id: str = "", client_secret: str = "",
+                 use_fixed_client: bool = True) -> None:
+        """`fixed_client_id` / `client_secret`: el cliente que belo entregó al aprobar la aplicación; con `use_fixed_client`,
+        se usa en vez del registro dinámico para conexiones NUEVAS (en modo pegar, no). El secreto solo se manda al endpoint de
+        tokens y solo con ese mismo cliente, también al renovar un vínculo que ya se hizo con él."""
         self._store, self._clock, self._metadata_url = store, clock, metadata_url
+        self._fixed_client_id, self._client_secret = fixed_client_id.strip(), client_secret.strip()
+        self._use_fixed = use_fixed_client
         self._http = http_factory or (lambda: httpx.AsyncClient(
             timeout=HTTP_TIMEOUT_S, follow_redirects=False, headers={"User-Agent": "Elo/1.0"}))
         self._endpoints: tuple[Endpoints, datetime] | None = None
+
+    @property
+    def fixed_client_id(self) -> str:
+        return self._fixed_client_id
 
     async def endpoints(self) -> Endpoints:
         """Los endpoints salen de los metadatos del recurso y del servidor de autorización (cacheados 10 min)."""
@@ -246,14 +338,18 @@ class BeloOAuth:
             raise BeloLinkError("metadatos de OAuth con forma inesperada")
         return data
 
-    async def client_id(self, redirect_uri: str) -> str:
-        """Registro dinámico (DCR): una vez por `redirect_uri` y por instancia; el client_id queda guardado."""
-        known = self._store.client_id(redirect_uri)
+    async def client_id(self, redirect_uri: str, *, scope: str = SCOPE, purpose: str = "read") -> str:
+        """Con cliente fijo (`BELO_CLIENT_ID`), ese. Si no, registro dinámico (DCR): una vez por `redirect_uri` y por instancia
+        (cambiar el redirect registra un cliente nuevo solo); el client_id queda guardado. El cliente de ESCRITURA es otro (`purpose="write"`), registrado con sus propios permisos y guardado aparte: nunca se mezcla con el de lectura."""
+        if self._fixed_client_id and self._use_fixed:
+            return self._fixed_client_id
+        key = redirect_uri if purpose == "read" else f"{purpose}:{scope}|{redirect_uri}"
+        known = self._store.client_id(key)
         if known:
             return known
         ep = await self.endpoints()
         body = {"client_name": CLIENT_NAME, "redirect_uris": [redirect_uri], "grant_types": ["authorization_code", "refresh_token"],
-                "response_types": ["code"], "token_endpoint_auth_method": "none", "scope": SCOPE}
+                "response_types": ["code"], "token_endpoint_auth_method": "none", "scope": scope}
         async with self._http() as http:
             r = await http.post(ep.register, json=body, headers={"Accept": "application/json"})
         if r.status_code == 400 and _oauth_error_code(r) == "invalid_redirect_uri":
@@ -263,23 +359,28 @@ class BeloOAuth:
         cid = r.json().get("client_id")
         if not isinstance(cid, str) or not cid:
             raise BeloLinkError("el registro del cliente no devolvió client_id")
-        self._store.save_client(redirect_uri, cid, self._clock())
+        self._store.save_client(key, cid, self._clock())
         return cid
 
-    async def authorize_url(self, redirect_uri: str, state: str, challenge: str) -> str:
+    async def authorize_url(self, redirect_uri: str, state: str, challenge: str, *, scope: str = SCOPE,
+                            purpose: str = "read") -> str:
         ep = await self.endpoints()
-        query = urlencode({"response_type": "code", "client_id": await self.client_id(redirect_uri),
-                           "redirect_uri": redirect_uri, "scope": SCOPE, "state": state,
+        query = urlencode({"response_type": "code",
+                           "client_id": await self.client_id(redirect_uri, scope=scope, purpose=purpose),
+                           "redirect_uri": redirect_uri, "scope": scope, "state": state,
                            "code_challenge": challenge, "code_challenge_method": "S256", "resource": ep.resource})
         return f"{ep.authorize}?{query}"
 
-    async def exchange_code(self, redirect_uri: str, code: str, verifier: str) -> dict:
-        """Tokens más el `client_id` y el `redirect_uri` con que se obtuvieron."""
+    async def exchange_code(self, redirect_uri: str, code: str, verifier: str, *, scope: str = SCOPE,
+                            purpose: str = "read") -> dict:
+        """Tokens más el `client_id` y el `redirect_uri` con que se obtuvieron. En el flujo de escritura, si belo no informa
+        el permiso concedido, el resultado trae `scope` vacío (nunca se asume lo pedido) y quien guarda lo rechaza."""
         ep = await self.endpoints()
-        cid = await self.client_id(redirect_uri)
+        cid = await self.client_id(redirect_uri, scope=scope, purpose=purpose)
         tokens = await self._token_request(ep, {
             "grant_type": "authorization_code", "code": code, "redirect_uri": redirect_uri,
-            "client_id": cid, "code_verifier": verifier, "resource": ep.resource})
+            "client_id": cid, "code_verifier": verifier, "resource": ep.resource},
+            default_scope=SCOPE if purpose == "read" else "")
         return {**tokens, "client_id": cid, "redirect_uri": redirect_uri}
 
     async def refresh(self, client_id: str, refresh_token: str, scope: str | None = None) -> dict:
@@ -292,6 +393,8 @@ class BeloOAuth:
 
     async def _token_request(self, ep: Endpoints, form: dict, keep_refresh: str | None = None,
                              default_scope: str = SCOPE) -> dict:
+        if self._client_secret and self._fixed_client_id and form.get("client_id") == self._fixed_client_id:
+            form = {**form, "client_secret": self._client_secret}
         async with self._http() as http:
             r = await http.post(ep.token, data=form, headers={"Accept": "application/json"})
         if r.status_code >= 400:
@@ -396,36 +499,192 @@ def _decode(result: Any) -> Any:
 
 
 # ---------------------------------------------------------------------------------------------------- servicio
+def _no_movements(mine: list[Any]) -> bool:
+    """La lectura de esta cuenta salió bien y no tiene ningún movimiento: no hay huella con qué comparar."""
+    if len(mine) != 2 or any(isinstance(p, ToolFailure) for p in mine):
+        return False
+    return not [t for t in norm.transactions(mine[1]) if t["id"]]
+
+
+def _same_account(mine: list[Any], theirs: list[Any]) -> bool:
+    """Huella de cuenta: mismos saldos por moneda y movimientos recientes que coinciden (se tolera uno nuevo entre las dos
+    lecturas). Sin movimientos en alguna de las dos no hay con qué comparar: no."""
+    if len(mine) != 2 or len(theirs) != 2 or any(isinstance(p, ToolFailure) for p in (*mine, *theirs)):
+        return False
+    books = [norm.balances(p[0]) for p in (mine, theirs)]
+    if books[0] is None or books[1] is None or books[0] != books[1]:
+        return False
+    ids = [{t["id"] for t in norm.transactions(p[1]) if t["id"]} for p in (mine, theirs)]
+    return bool(ids[0] and ids[1] and ids[0] & ids[1]) and len(ids[0] ^ ids[1]) <= 2
+
+
 class BeloLink:
     def __init__(self, store: LinkStore, oauth: BeloOAuth, reader: McpReader, clock: Callable[[], datetime],
-                 redirect_uri: str) -> None:
+                 redirect_uri: str, paste_mode: bool = False, paste_allowed_hashes: frozenset[str] = frozenset(),
+                 write_allowed_hashes: frozenset[str] = frozenset(), email_salt: str = "",
+                 write_open_to_all: bool = False) -> None:
+        """`paste_mode`: `redirect_uri` es el loopback registrado y la vuelta la pega la persona (`complete_pasted`).
+        `paste_allowed_hashes`: huellas de los emails a los que se ofrece; vacío = todas las cuentas.
+        `write_allowed_hashes`: huellas de los emails con permiso de escritura; vacío = nadie. Es una lista aparte: abrir
+        la lectura a todos no abre la escritura. Con `BELO_WRITE_ALLOWED_EMAILS` sin definir, `build_belo_link` le pasa
+        la lista de `LOOPBACK_PASTE_ALLOWED_EMAILS`. `write_open_to_all`: `BELO_WRITE_ALLOWED_EMAILS=*`, toda cuenta con
+        email verificado."""
         self.store, self.oauth, self.reader, self._clock, self.redirect_uri = store, oauth, reader, clock, redirect_uri
+        self.paste_mode, self._paste_allowed, self._email_salt = paste_mode, paste_allowed_hashes, email_salt
+        self._write_allowed, self._write_open_to_all = write_allowed_hashes, write_open_to_all
         self._locks: dict[str, asyncio.Lock] = {}
+
+    def note_login(self, space_id: str, email: str | None, verified: bool) -> None:
+        """Al iniciar sesión, la única vez que el email verificado está a la vista, se guarda su huella (o se borra)."""
+        digest = email_hash(email, self._email_salt) if email and verified else None
+        self.store.set_email_hash(space_id, digest, self._clock())
+
+    def paste_permitted(self, space_id: str) -> bool:
+        """Sin lista, todas las cuentas. Con lista, solo las que entraron con un email verificado que está en ella."""
+        if not self._paste_allowed:
+            return True
+        return self.store.email_hash_of(space_id) in self._paste_allowed
 
     async def start(self, space_id: str) -> tuple[str, str]:
         """(URL de autorización, nonce para la cookie del navegador que inicia el flujo)."""
         verifier, challenge = pkce_pair()
         state, nonce = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         url = await self.oauth.authorize_url(self.redirect_uri, state, challenge)
-        self.store.put_pending(state, nonce, Pending(space_id, verifier, self.redirect_uri), self._clock())
+        self.store.put_pending(state, nonce, Pending(space_id, verifier, self.redirect_uri), self._clock(),
+                               PASTE_PENDING_TTL if self.paste_mode else PENDING_TTL)
         return url, nonce
+
+    def write_permitted(self, space_id: str) -> bool:
+        """El permiso de ESCRITURA desde la web depende solo de la lista propia de escritura (`BELO_WRITE_ALLOWED_EMAILS`),
+        igual en modo pegar y en modo redirect. Con `*`, vale toda cuenta cuyo último inicio de sesión dejó un email
+        verificado (sin email verificado no hay huella: no). Con lista, solo los emails de ella. Sin lista, nadie
+        (fail-closed). No mira la lista de lectura."""
+        digest = self.store.email_hash_of(space_id)
+        if digest is None:
+            return False
+        return self._write_open_to_all or digest in self._write_allowed
+
+    async def start_write(self, space_id: str, scope: str) -> tuple[str, str]:
+        """(URL de autorización, nonce para la cookie del navegador) del permiso de escritura. El `state` lleva un prefijo
+        propio: un `state` de lectura nunca sirve aquí ni uno de escritura sirve en la lectura. Vive 5 minutos y es de un
+        solo uso, como el de lectura. El nonce solo lo usa el modo redirect (en modo pegar la sesión liga el `state`)."""
+        verifier, challenge = pkce_pair()
+        state, nonce = WRITE_STATE_PREFIX + secrets.token_urlsafe(32), secrets.token_urlsafe(32)
+        url = await self.oauth.authorize_url(self.redirect_uri, state, challenge, scope=scope, purpose="write")
+        self.store.put_pending(state, nonce, Pending(space_id, verifier, self.redirect_uri, scope), self._clock(),
+                               WRITE_PENDING_TTL)
+        return url, nonce
+
+    async def complete_write(self, space_id: str, state: str, code: str) -> dict:
+        """Modo pegar: canjea el code del flujo de escritura y devuelve los tokens SIN guardarlos aquí: quien los guarda (el
+        vínculo de escritura, con su propia llave) valida los permisos. El `state` debe ser de escritura, de ESTE espacio,
+        vigente y sin usar."""
+        if not state.startswith(WRITE_STATE_PREFIX):
+            raise StateInvalid("no es un state de escritura")
+        pending = self.store.pop_pending_for_space(state, space_id, self._clock())
+        if pending is None or not pending.scope:
+            raise StateInvalid("state desconocido, vencido, usado o de otra sesión")
+        return await self._exchange_write(pending, code)
+
+    def take_write_pending(self, state: str, nonce: str) -> Pending:
+        """Modo redirect: consume el `state` de escritura (un solo uso) si es de este navegador (la cookie con el nonce) y
+        sigue vigente. El callback no trae la sesión (la cookie es SameSite=Strict): el espacio sale del `state` guardado."""
+        if not state.startswith(WRITE_STATE_PREFIX):
+            raise StateInvalid("no es un state de escritura")
+        pending = self.store.pop_pending(state, nonce, self._clock())
+        if pending is None or not pending.scope:
+            raise StateInvalid("state desconocido, vencido, usado o de otro navegador")
+        return pending
+
+    async def complete_write_redirect(self, pending: Pending, code: str) -> dict:
+        """Canjea el code de un `state` ya consumido con `take_write_pending` (el llamador comprueba antes que el espacio
+        sigue permitido) y devuelve los tokens SIN guardarlos."""
+        return await self._exchange_write(pending, code)
+
+    async def _exchange_write(self, pending: Pending, code: str) -> dict:
+        return await self.oauth.exchange_code(pending.redirect_uri, code, pending.verifier, scope=pending.scope or "",
+                                              purpose="write")
 
     async def complete(self, state: str, nonce: str, code: str) -> str:
         """Canjea el code y guarda los tokens cifrados. Devuelve el espacio al que quedó ligado el `state`."""
+        if state.startswith(WRITE_STATE_PREFIX):
+            raise StateInvalid("un state de escritura no completa la lectura")
         pending = self.store.pop_pending(state, nonce, self._clock())
         if pending is None:
-            raise BeloLinkError("state desconocido, vencido o de otro navegador")
+            raise StateInvalid("state desconocido, vencido o de otro navegador")
+        return await self._finish(pending, code)
+
+    async def complete_pasted(self, space_id: str, state: str, code: str) -> str:
+        """Igual que `complete`, para la dirección pegada: el `state` debe ser de ESTE espacio, vigente y sin usar."""
+        if state.startswith(WRITE_STATE_PREFIX):
+            raise StateInvalid("un state de escritura no completa la lectura")
+        pending = self.store.pop_pending_for_space(state, space_id, self._clock())
+        if pending is None:
+            raise StateInvalid("state desconocido, vencido, usado o de otra sesión")
+        return await self._finish(pending, code)
+
+    async def _finish(self, pending: Pending, code: str) -> str:
         tokens = await self.oauth.exchange_code(pending.redirect_uri, code, pending.verifier)
+        self._require_read_scope(tokens)
         if not tokens.get("refresh_token"):
             log.warning("belo no devolvió refresh_token: el vínculo durará lo que dure el access_token")
         self.store.save_tokens(pending.space_id, tokens, self._clock())
         return pending.space_id
+
+    async def same_account(self, space_id: str, write_token: str) -> bool:
+        """¿La cuenta de belo del token de ESCRITURA es la misma del vínculo de lectura de este espacio? Fail-closed: si no se
+        puede comprobar, no. belo no expone una identidad (no hay una herramienta de perfil), así que se compara una huella de
+        lo que las dos fichas leen con `account:read` y `transactions:read`: los saldos por moneda y los últimos movimientos."""
+        return await self.account_verdict(space_id, write_token) == "same"
+
+    async def account_verdict(self, space_id: str, write_token: str) -> str:
+        """`same` si las dos fichas son la misma cuenta; `empty` si la cuenta leída no tiene movimientos (no se puede
+        comprobar, pero la causa tiene arreglo: hacer un primer movimiento); `mismatch` en cualquier otro caso."""
+        calls = [(READ_TOOLS["balances"], {}), (READ_TOOLS["transactions"], {"limit": norm.MAX_TRANSACTIONS})]
+        try:
+            mine = await self._read(space_id, calls)
+            theirs = await self.reader.call_tools(write_token, calls)
+        except Exception:  # noqa: BLE001 — sin lectura, sin permiso o belo caído: no se puede comprobar
+            return "mismatch"
+        if _same_account(mine, theirs):
+            return "same"
+        return "empty" if _no_movements(mine) else "mismatch"
+
+    def _require_read_scope(self, tokens: dict) -> None:
+        """Con el cliente fijo, belo puede haberlo aprobado con más permisos que los de lectura: un token de LECTURA cuyo permiso
+        concedido se sale de `SCOPE` no se guarda ni se usa."""
+        fixed = self.oauth.fixed_client_id
+        if fixed and tokens.get("client_id") == fixed and not set(str(tokens.get("scope") or "").split()) <= set(SCOPE.split()):
+            raise BeloLinkError("el permiso concedido para leer excede el de lectura")
 
     def disconnect(self, space_id: str) -> None:
         self.store.delete_link(space_id)
 
     def is_connected(self, space_id: str) -> bool:
         return self.store.has_link(space_id)
+
+    async def account(self, space_id: str) -> dict:
+        """A qué cuenta de belo está vinculado el espacio: `{"belotag": str | None}`. El MCP no expone el correo ni un perfil;
+        el belotag sale de la propia cuenta en la libreta (`tier: self`, dirección BELOTAG). Se lee una vez y se guarda junto al
+        vínculo (se borra con él). Lo que no aparece queda en `None`: nunca se inventa. Lanza `ReauthRequired` si hay que
+        reconectar; cualquier otro fallo de lectura devuelve `None` (la conexión sigue siendo la del registro local)."""
+        known = self.store.belotag_of(space_id)
+        if known is not None:
+            return {"belotag": known}
+        if not self.is_connected(space_id):
+            return {"belotag": None}
+        try:
+            self._require(space_id, "contacts")
+            (res,) = await self._read(space_id, [(READ_TOOLS["contacts"], {"addressType": "BELOTAG"})])
+        except ReauthRequired:
+            raise
+        except Exception as exc:  # noqa: BLE001 — sin permiso o belo caído: se muestra la conexión sin la identidad
+            log.info("belo_account_unread %s", type(exc).__name__)
+            return {"belotag": None}
+        tag = None if isinstance(res, ToolFailure) else norm.own_belotag(res)
+        if tag is not None and self.is_connected(space_id):          # no se guarda si se desconectó mientras se leía
+            self.store.save_belotag(space_id, tag, self._clock())
+        return {"belotag": tag}
 
     async def _access_token(self, space_id: str, *, force_refresh: bool = False) -> str:
         async with self._locks.setdefault(space_id, asyncio.Lock()):
@@ -446,6 +705,11 @@ class BeloLink:
                     self.store.delete_link(space_id)
                     raise
                 tokens = {**fresh, "client_id": client_id, "redirect_uri": redirect_uri}
+                try:
+                    self._require_read_scope(tokens)
+                except BeloLinkError:
+                    self.store.delete_link(space_id)
+                    raise ReauthRequired("el permiso renovado excede el de lectura") from None
                 self.store.save_tokens(space_id, tokens, self._clock())
             return tokens["access_token"]
 

@@ -122,3 +122,17 @@ class TelegramNotifier:
         except Exception as exc:
             log.warning("telegram_notify_failed event=shortfall_warned type=%s", type(exc).__name__)
             return False
+
+    # ------------------------------------------------------------------ reporte de la bolsa de Elo
+    async def bag_reported(self, space_id: str, text: str) -> bool:
+        """Reporte de la mañana de la bolsa a la dueña. True si hay chat vinculado y se intentó (el envío no se
+        reintenta); False sin chat: el reporte espera a que lo haya, mientras siga siendo de esta noche."""
+        try:
+            owner = self._repo.owner_link(space_id)
+            if owner is None:
+                return False
+            await self._out.send_unrecorded(owner, "bag_report", text)
+            return True
+        except Exception as exc:
+            log.warning("telegram_notify_failed event=bag_reported type=%s", type(exc).__name__)
+            return False

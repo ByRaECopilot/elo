@@ -2,10 +2,10 @@
 // Regla: un pago propio entra al plan solo con su destino de pago, y un apoyo con persona registrada, su cuenta, un
 // monto y un propósito; si no, queda «pendiente» y no se firma. Lo demás (equipo, tope, reserva, ahorro, umbral) sigue obligatorio.
 import type { Form, OblRow, SupRow } from "./model";
-import { isDay, isPct, isPositive } from "./numbers.ts";
+import { isDay, isPct, isPositive, isShare } from "./numbers.ts";
 
 /** Dónde se corrige: el mismo objetivo que abre la ventana de edición. */
-export type IssueTarget = { type: "obl" | "team"; id: string } | { type: "cap" | "buffer" | "savings" | "threshold" };
+export type IssueTarget = { type: "obl" | "team"; id: string } | { type: "cap" | "buffer" | "savings" | "threshold" | "income" };
 export type SignIssue = { text: string; target: IssueTarget | null };
 
 export const isSupportReady = (s: SupRow): boolean =>
@@ -58,14 +58,10 @@ const lacking = (checks: [boolean, string][]): string[] => checks.filter(([missi
 /** Lo que impide firmar, en el orden de la pantalla y con el campo al que lleva cada cosa. */
 export function signIssues(f: Form): SignIssue[] {
   const out: SignIssue[] = [];
-  if (nothingToSign(f))
-    out.push({
-      text: f.obligations.length
-        ? "No queda nada que firmar: registra el destino de pago de tus pagos o agrega un apoyo completo"
-        : "Agrega al menos un pago, un pago al equipo o un apoyo completo",
-      target: null,
-    });
+  // un plan sin pagos es válido: hay meses sin nada que pagar, y Elo solo guarda la reserva y el ahorro
   // un pago sin destino no bloquea: queda pendiente, como un apoyo sin persona registrada
+  if (!isPositive(f.income))
+    out.push({ text: "Meta de ingresos: escribe cuánto esperas cobrar este mes", target: { type: "income" } });
   for (const o of signableObligations(f)) {
     const lacks = lacking([
       [!o.label.trim(), "el nombre"],
@@ -88,9 +84,9 @@ export function signIssues(f: Form): SignIssue[] {
   const savings = lacking([
     [!f.goalName.trim(), "el nombre de la meta"],
     [!isPositive(f.goalTarget), "cuánto quieres juntar"],
-    [!isPct(f.surplusPct), "el porcentaje de lo que sobre"],
+    [!isShare(f.surplusPct), "el porcentaje de lo que sobre"],
   ]);
   if (savings.length) out.push({ text: `Ahorro: falta ${list(savings)}`, target: { type: "savings" } });
-  if (!isPositive(f.threshold)) out.push({ text: "Umbral de OK: escribe desde qué monto te pido OK", target: { type: "threshold" } });
+  if (!isPositive(f.threshold)) out.push({ text: "Tope de OK: escribe desde qué monto te pido OK", target: { type: "threshold" } });
   return out;
 }

@@ -83,6 +83,19 @@
   --dur: 220ms;
   --dur-slow: 400ms;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+
+  /* Onboarding de Elo */
+  --ease-bounce: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --dur-step: 240ms;
+  --elo-h: 190px;
+  --elo-h-compact: 72px;
+  --confetti-1: #2547c9;
+  --confetti-2: #12724a;
+  --confetti-3: #f0cd8a;
+  --confetti-4: #b7c5f5;
+}
+@media (min-width: 768px) {
+  :root { --elo-h: 280px; }
 }
 
 /* Tema oscuro: definido y listo, sin toggle en el MVP (spec §4). */
@@ -203,14 +216,66 @@
 
 dialog.sheet {
   border: 0; padding: 0; background: var(--surface); color: var(--text);
-  max-height: 90dvh; overflow: hidden;
+  /* --sheet-bottom / --sheet-vh los fija useSheetViewport cuando sube el teclado virtual (lib/viewportInset.ts). */
+  bottom: var(--sheet-bottom, 0px);
+  max-height: min(90dvh, var(--sheet-vh, 90dvh)); overflow: hidden;
 }
 dialog.sheet[open] { animation: sheet-up var(--dur) var(--ease) both; display: flex; flex-direction: column; }
 dialog.sheet::backdrop { background: rgb(18 26 43 / 0.45); }
 
 .safe-bottom { padding-bottom: env(safe-area-inset-bottom); }
 
+/* ---------- Onboarding de Elo: todo con transform/opacity, sin librerías ---------- */
+@keyframes elo-in {
+  0% { opacity: 0; transform: translateY(48px) scale(0.8); }
+  55% { opacity: 1; transform: translateY(-10px) scale(1.04); }
+  75% { transform: translateY(3px) scale(0.99); }
+  100% { opacity: 1; transform: none; }
+}
+@keyframes elo-nod { 0%, 100% { transform: none; } 40% { transform: translateY(-6px) scale(1.03); } }
+@keyframes elo-jump {
+  0%, 100% { transform: translateY(0) rotate(0); }
+  25% { transform: translateY(-28px) rotate(-4deg); }
+  50% { transform: translateY(0) rotate(0); }
+  70% { transform: translateY(-14px) rotate(3deg); }
+}
+@keyframes bubble-in { from { opacity: 0; transform: scale(0.92); } to { opacity: 1; transform: none; } }
+@keyframes think { 0%, 60%, 100% { transform: translateY(0); } 30% { transform: translateY(-3px); } }
+@keyframes caret { 50% { opacity: 0; } }
+@keyframes step-in-fwd { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: none; } }
+@keyframes step-in-back { from { opacity: 0; transform: translateX(-24px); } to { opacity: 1; transform: none; } }
+@keyframes seg-fill { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes pop { 0% { transform: scale(0.6); } 60% { transform: scale(1.1); } 100% { transform: scale(1); } }
+@keyframes row-flash { from { background-color: var(--primary-soft); } to { background-color: transparent; } }
+@keyframes btn-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--primary) 45%, transparent); } 100% { box-shadow: 0 0 0 10px transparent; } }
+@keyframes confetti-fall {
+  0% { opacity: 1; transform: translate(0, 0) rotate(0); }
+  80% { opacity: 1; }
+  100% { opacity: 0; transform: translate(var(--dx), var(--dy)) rotate(var(--rot)); }
+}
+
+.elo-enter { animation: elo-in 700ms var(--ease) both; transform-origin: 50% 100%; }
+.elo-nod { animation: elo-nod 320ms var(--ease-bounce) 1; transform-origin: 50% 100%; }
+.elo-jump { animation: elo-jump 900ms cubic-bezier(0.3, 0.7, 0.4, 1) 1; transform-origin: 50% 100%; }
+/* El personaje sale cortado a la altura de las rodillas: se disuelve hacia abajo en vez de terminar en un borde recto. */
+.elo-fade { -webkit-mask-image: linear-gradient(to bottom, #000 80%, transparent); mask-image: linear-gradient(to bottom, #000 80%, transparent); }
+.bubble-enter { animation: bubble-in 240ms var(--ease-bounce) 350ms both; transform-origin: 0 50%; }
+.think-dot { display: inline-block; width: 6px; height: 6px; border-radius: 9999px; background: var(--text-faint); animation: think 900ms ease-in-out infinite; }
+.caret { display: inline-block; width: 2px; height: 1em; margin-left: 1px; vertical-align: text-bottom; background: var(--primary); animation: caret 1s steps(2) infinite; }
+.step-fwd { animation: step-in-fwd var(--dur-step) var(--ease) 60ms both; }
+.step-back { animation: step-in-back var(--dur-step) var(--ease) 60ms both; }
+.seg-fill { transform-origin: 0 50%; animation: seg-fill var(--dur-slow) var(--ease) both; }
+.anim-pop { animation: pop 300ms var(--ease-bounce) both; }
+.row-new { animation: row-flash 900ms ease-out both; }
+.btn-pulse { animation: btn-pulse 400ms ease-out 1; }
+.confetti-piece { position: absolute; left: 50%; top: var(--top, 30%); animation: confetti-fall var(--dur) cubic-bezier(0.2, 0.6, 0.3, 1) var(--delay, 0ms) forwards; }
+.ring-progress { transition: stroke-dashoffset 600ms var(--ease); }
+.fold { display: grid; grid-template-rows: 1fr; transition: grid-template-rows var(--dur) var(--ease); }
+.fold[data-closed="true"] { grid-template-rows: 0fr; }
+.fold > div { min-height: 0; overflow: hidden; }
+
 @media (prefers-reduced-motion: reduce) {
+  .confetti-piece, .think-dot, .caret { display: none; }
   *, *::before, *::after {
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;

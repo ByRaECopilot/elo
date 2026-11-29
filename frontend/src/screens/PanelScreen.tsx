@@ -1,17 +1,21 @@
 import { CalendarClock, ChevronRight, Hand, Pause, PiggyBank } from "lucide-react";
 import { useState } from "react";
-import type { AppState, PeriodView } from "../api/types";
+import type { AppState, Money, PeriodView } from "../api/types";
 import { Button } from "../components/Button";
 import { useSecondsUntil } from "../components/Countdown";
 import { ErrorState, Notice, Skeleton } from "../components/feedback";
 import { MonthSimple, YieldBlock } from "../components/MonthSimple";
-import { DemoGuide } from "../components/Narrator";
+import { OrderBox } from "../components/OrderBox";
+import { BagCard } from "../components/Bag";
 import { BeloCard } from "../components/BeloCard";
+import { FirstStepsCard } from "../components/FirstStepsCard";
 import { CobraEnBelo } from "../components/CobraEnBelo";
 import { ShortfallCard } from "../components/ShortfallCard";
 import { TelegramCard } from "../components/TelegramCard";
 import { PageHeader, Screen } from "../components/Shell";
+import { isShort, previewRows } from "../lib/cutPreview";
 import { fmtCountdown } from "../lib/format";
+import { useAuth } from "../auth/AuthContext";
 import { useRouter } from "../router";
 import { useStore } from "../store/AppStore";
 
@@ -38,7 +42,7 @@ const ratio = (part: number, whole: number) => (whole > 0 ? part / whole : 0);
 
 function NextCutCard({ period, app }: { period: PeriodView; app: AppState }) {
   const { go } = useRouter();
-  const { cutDeadlineMs, revealing } = useStore();
+  const { cutDeadlineMs, revealing, mandate } = useStore();
   const left = useSecondsUntil(cutDeadlineMs);
   const next = period.next_cut;
   const mp = period.month_progress;
@@ -127,23 +131,16 @@ function NextCutCard({ period, app }: { period: PeriodView; app: AppState }) {
           <h3 className="t-small font-semibold text-muted">Si el corte fuera ahora</h3>
           {period.preview ? (
             <>
-              <ul className="mt-1 divide-y divide-border">
-                {period.preview.moves.map((m) => (
-                  <li key={m.move_key} className="flex items-baseline justify-between gap-3 py-2 t-small">
-                    <span className="min-w-0">{m.label}</span>
-                    <span className="money shrink-0 font-semibold">{m.debit.display}</span>
-                  </li>
+              <div className={`mt-1 ${PREVIEW_GRID} t-caption text-muted`} aria-hidden="true">
+                <span />
+                <span className="text-right">Requerido</span>
+                <span className="text-right">Proyectado</span>
+              </div>
+              <ul className="divide-y divide-border">
+                {previewRows(period.preview, mandate?.mandate?.rules.priority_order).map((r) => (
+                  <PreviewRow key={r.key} label={r.label} required={r.required} projected={r.projected} />
                 ))}
-                <li className="flex items-baseline justify-between gap-3 py-2 t-small">
-                  <span>Reserva</span>
-                  <span className="money shrink-0 font-semibold">{period.preview.buffer_reserved.display}</span>
-                </li>
               </ul>
-              {period.preview.trimmed && (
-                <p className="mt-2 t-small text-visto" role="status">
-                  No alcanzaría para todo el apoyo: Elo lo recortaría en la misma proporción para cada uno.
-                </p>
-              )}
               <p className="mt-2 t-caption text-muted">Es solo una vista previa: todavía no se mueve nada.</p>
             </>
           ) : (
@@ -188,6 +185,7 @@ function GoalCard({ app }: { app: AppState }) {
 export function PanelScreen() {
   const { app, period, month, mandate, refreshPeriod, refreshMonth, setPaused } = useStore();
   const { go } = useRouter();
+  const { kind } = useAuth();
   const [welcome, setWelcome] = useState(() => localStorage.getItem("apoyo.bienvenida") !== "1");
   if (!app) return null;
   const first = app.persona.display_name.split(" ")[0];
@@ -200,7 +198,7 @@ export function PanelScreen() {
         <div className="mb-4 rounded-lg border border-primary/30 bg-primary-soft p-4 anim-rise">
           <p className="t-small">
             <strong>Así funciona.</strong> Elo es el agente que administra tu belo: junta lo que cobras, propone el reparto en
-            cada corte y te pide tu OK para lo grande. Prueba la demo en la tarjeta “Prueba a Elo en un minuto”.
+            cada corte y te pide tu OK para lo grande.
           </p>
           <Button
             compact
@@ -245,6 +243,8 @@ export function PanelScreen() {
         )}
       </div>
 
+      <FirstStepsCard />
+
       <ShortfallCard notices={period?.shortfall ?? []} />
 
       {/* En escritorio: izquierda = corte, mes y guía; derecha = meta y Telegram, que abarca las dos filas para no
@@ -259,11 +259,13 @@ export function PanelScreen() {
         </div>
         <div className="space-y-4 lg:col-span-5 lg:col-start-8 lg:row-span-2 lg:row-start-1">
           <GoalCard app={app} />
-          <TelegramCard />
+          <BagCard />
+          {kind === "demo" && <TelegramCard />}
           <BeloCard />
           <CobraEnBelo />
         </div>
         <div className="space-y-4 lg:col-span-7 lg:col-start-1">
+          <OrderBox />
           <section aria-label="Tu mes, en simple" className={card}>
             {month ? (
               <>
@@ -278,9 +280,27 @@ export function PanelScreen() {
               <Skeleton className="h-48" />
             )}
           </section>
-          <DemoGuide />
         </div>
       </div>
     </Screen>
+  );
+}
+
+/** Grilla de 3 columnas (concepto | requerido | proyectado): encabezados y montos comparten columna y caben en 375 px. */
+const PREVIEW_GRID = "grid grid-cols-[minmax(0,1fr)_6.25rem_6.25rem] items-baseline gap-x-2";
+
+function PreviewRow({ label, required, projected }: { label: string; required: Money; projected: Money }) {
+  return (
+    <li className={`${PREVIEW_GRID} py-2 t-small`}>
+      <span className="min-w-0">{label}</span>
+      <span className="money text-right">
+        <span className="sr-only">Requerido: </span>
+        {required.display}
+      </span>
+      <span className={`money text-right font-semibold ${isShort(required, projected) ? "text-visto" : ""}`}>
+        <span className="sr-only">Proyectado: </span>
+        {projected.display}
+      </span>
+    </li>
   );
 }

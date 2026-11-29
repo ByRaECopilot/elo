@@ -1,7 +1,9 @@
 import { Hand, Loader } from "lucide-react";
+import { useState } from "react";
 import type { Intent } from "../../api/types";
 import { Button } from "../../components/Button";
 import { Countdown } from "../../components/Countdown";
+import { TransferAcceptanceSheet } from "../../components/TransferAcceptanceSheet";
 import { intentTitle } from "../../lib/intent";
 import { fmtMinor } from "../../lib/format";
 import { useStore } from "../../store/AppStore";
@@ -12,7 +14,9 @@ import { useStore } from "../../store/AppStore";
  */
 export function ApprovalCard({ intent }: { intent: Intent }) {
   const { app, mandate, decisions, decide, offsetOf, refreshFeed, refreshState } = useStore();
+  const [asking, setAsking] = useState(false);
   const a = intent.approval!;
+  const phrase = intent.transfer_acceptance ?? null;
   const ui = decisions[a.id];
   const working = ui?.kind === "working";
   const paused = app?.paused ?? false;
@@ -52,8 +56,9 @@ export function ApprovalCard({ intent }: { intent: Intent }) {
       <div className="mt-4 space-y-1 t-small">
         <div className="font-semibold">Por qué te pregunto</div>
         <p>
-          Supera tu umbral de {threshold !== undefined ? fmtMinor(threshold, "USD") : "tu plan"} para envíos a otras
-          personas.
+          {intent.order
+            ? "Lo pediste tú, y todo pedido espera tu OK aunque sea chico."
+            : `Supera tu umbral de ${threshold !== undefined ? fmtMinor(threshold, "USD") : "tu plan"} para envíos a otras personas.`}
         </p>
         <p className="text-muted">Regla: {intentTitle(intent)}</p>
         <p className="text-muted">Si no respondes, no envío nada.</p>
@@ -91,11 +96,23 @@ export function ApprovalCard({ intent }: { intent: Intent }) {
           variant="primary"
           className="flex-1"
           disabled={working || paused}
-          onClick={() => void decide(intent, "approve")}
+          onClick={() => (phrase ? setAsking(true) : void decide(intent, "approve"))}
         >
           Aprobar y enviar
         </Button>
       </div>
+      {phrase && (
+        <TransferAcceptanceSheet
+          open={asking}
+          phrase={phrase}
+          working={working}
+          onClose={() => setAsking(false)}
+          onConfirm={(typed) => {
+            setAsking(false);
+            void decide(intent, "approve", typed);
+          }}
+        />
+      )}
     </article>
   );
 }

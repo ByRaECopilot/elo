@@ -21,12 +21,13 @@ _TOKEN = {"ARS": "ARGt", "PEN": "PERt", "USD": "USDT"}
 
 
 def build_rail(pay_currency: str, simulated: bool, fx_rate: str | None, fx_source: str | None,
-               pair_code: str | None = None, fetched_at: datetime | None = None, asset: str | None = None) -> dict:
+               pair_code: str | None = None, fetched_at: datetime | None = None, asset: str | None = None,
+               network: str = "arbitrum") -> dict:
     token = asset or _TOKEN.get(pay_currency, pay_currency)
     quote = None if fx_rate is None else {
         "rate": fx_rate, "source": fx_source, "pair_code": pair_code,
         "fetched_at": None if fetched_at is None else fetched_at.isoformat()}
-    return {"token": token, "network": "arbitrum", "simulated": simulated, "quote": quote}
+    return {"token": token, "network": network, "simulated": simulated, "quote": quote}
 
 
 class Executor:
@@ -36,6 +37,11 @@ class Executor:
         self.operator = operator
         self.settings = settings
         self._clock = clock
+
+    def provider_for(self, space_id: str) -> str:
+        """`simulated` o `mcp` (dinero real de belo) para este espacio: un operador que enruta lo dice por espacio."""
+        by_space = getattr(self.operator, "provider_for", None)
+        return by_space(space_id) if by_space is not None else self.operator.provider
 
     async def run(self, start_id: str, intent_id: str) -> str:
         """Llama al proveedor y registra el resultado. Devuelve el `outcome` registrado."""
@@ -66,9 +72,9 @@ class Executor:
         if receipt is not None and receipt.outcome not in ("succeeded", "failed", "unknown"):
             receipt, error_code = None, "UNPARSEABLE"
 
-        simulated = self.operator.provider == "simulated"
+        simulated = self.provider_for(intent["space_id"]) == "simulated"
         rail = build_rail(intent["pay_currency"], simulated, intent["fx_rate"], intent["fx_source"],
-                          asset=asset)
+                          asset=asset if simulated else "USDT", network="arbitrum" if simulated else "belo")
         if receipt is None:
             outcome, ref, rec_minor, rec_cur, raw = "unknown", None, None, None, {"error": error_code}
         else:

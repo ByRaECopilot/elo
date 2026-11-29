@@ -3,10 +3,18 @@ import { createContext, useCallback, useContext, useRef, useState, type ReactNod
 const Ctx = createContext<(msg: string) => void>(() => {});
 export const useToast = () => useContext(Ctx);
 
+const DismissCtx = createContext<() => void>(() => {});
+/** Quita el toast que esté a la vista (al cambiar de pantalla un aviso de la anterior no debe quedarse). */
+export const useDismissToast = () => useContext(DismissCtx);
+
 /** Toast de 4 s, `role="status"`. Los errores no usan toast: se quedan en pantalla. */
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [msg, setMsg] = useState<{ id: number; text: string } | null>(null);
   const timer = useRef<number>(0);
+  const dismiss = useCallback(() => {
+    window.clearTimeout(timer.current);
+    setMsg(null);
+  }, []);
   const push = useCallback((text: string) => {
     window.clearTimeout(timer.current);
     setMsg({ id: Date.now(), text });
@@ -15,6 +23,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   return (
     <Ctx.Provider value={push}>
+      <DismissCtx.Provider value={dismiss}>
       {children}
       <div className="pointer-events-none fixed inset-x-0 bottom-20 z-[60] flex justify-center px-4 md:bottom-10" role="status">
         {msg && (
@@ -26,6 +35,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           </div>
         )}
       </div>
+      </DismissCtx.Provider>
     </Ctx.Provider>
   );
 }

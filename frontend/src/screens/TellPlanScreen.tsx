@@ -1,33 +1,43 @@
-import { ArrowLeft, CircleAlert, Mic, Pencil, Plus, Sparkles, Square, Trash2 } from "lucide-react";
+import { ArrowLeft, CircleAlert, Mic, Pencil, Plus, Sparkles, Square } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError } from "../api";
-import type { MandateDraft } from "../api/types";
+import type { MandateDraft, MandateView, PaymentRow } from "../api/types";
 import { Button, IconButton } from "../components/Button";
+import { CutNowControls } from "../components/CutNowControls";
+import { CutPlanPicker } from "../components/CutPlanPicker";
 import { Notice, Skeleton } from "../components/feedback";
 import { ConfirmDialog, Sheet } from "../components/Sheet";
 import { PageHeader, Screen } from "../components/Shell";
 import { useToast } from "../components/Toast";
 import { MAX_PLAN_CHARS, LISTENING_TEXT } from "../lib/dictation";
-import { fmtMinor, majorToMinor } from "../lib/format";
-import { TEAM_PURPOSE, isTeamRole } from "../lib/team";
+import { customLabel, selectionOfSchedule } from "../lib/cutPlan";
+import { fmtMinor, majorToMinor, minorToMajor } from "../lib/format";
+import { paymentDetail } from "../lib/onboarding";
+import { contactOfRow, contactsOf } from "../lib/onboardingPayments";
+import { thresholdCooldownMessage, thresholdLockedUntil, thresholdLockNote } from "../lib/thresholdLock";
 import { useRouter } from "../router";
 import { useStore } from "../store/AppStore";
-import { EXAMPLE_PLAN, THRESHOLD_UNSET, THRESHOLD_ZERO, supportTitle, thresholdState } from "./tell/draftText";
+import { THRESHOLD_UNSET, THRESHOLD_ZERO, EXAMPLE_PLAN, thresholdState } from "./tell/draftText";
 import { EditSheet, type Field } from "./tell/EditSheet";
-import { RegisterSheet, type RegisterKind } from "./tell/Register";
-import { obligationPendingReason, supportPendingReason, nothingToSign, unsignedNames, type IssueTarget } from "./tell/signing";
+import { ContactsPanel } from "./onboarding/ContactsStep";
+import { PaymentListLine, PaymentSheet } from "./onboarding/PaymentsStep";
+import { nothingToSign, unsignedNames, type IssueTarget } from "./tell/signing";
 import { useDictation } from "./tell/useDictation";
 import {
   EMPTY_FORM,
   draftToForm,
   formIssues,
+  formPayments,
   formToRules,
-  isDay,
   isPct,
   isPositive,
+  isShare,
   missingLabels,
-  newId,
   num,
+  paymentIds,
+  removePayment,
+  rulesToForm,
+  upsertPayment,
   type Form,
 } from "./tell/model";
 
@@ -37,11 +47,7 @@ const MAX = MAX_PLAN_CHARS;
 const MIN = 10;
 
 type Phase = "idle" | "preparing" | "ready" | "failed";
-type Target =
-  | { type: "obl"; id: string | null }
-  | { type: "sup"; id: string | null }
-  | { type: "team"; id: string | null }
-  | { type: "cap" | "buffer" | "savings" | "threshold" };
+type Target = { type: "cap" | "buffer" | "savings" | "threshold" | "income" };
 
 type Editor = {
   title: string;
@@ -53,11 +59,6 @@ type Editor = {
 const ed = (e: Editor): Editor => e;
 const required = (msg: string) => (v: string) => (v.trim() ? null : msg);
 const positive = (msg: string) => (v: string) => (isPositive(v) ? null : msg);
-const CURRENCIES = [
-  { value: "PEN", label: "Soles (S/)" },
-  { value: "ARS", label: "Pesos argentinos (ARS)" },
-  { value: "USD", label: "Dólares (USD)" },
-];
 
 function Suggested() {
   return (
@@ -65,11 +66,12 @@ function Suggested() {
   );
 }
 
-function Group({ title, children }: { title: string; children: React.ReactNode }) {
+function Group({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
   return (
     <section className="mb-3 rounded-lg border border-border bg-surface p-4 anim-fade">
-      <h3 className="t-h3 mb-2">{title}</h3>
-      <div className="space-y-1">{children}</div>
+      <h3 className="t-h3">{title}</h3>
+      {hint && <p className="mb-2 t-small text-muted">{hint}</p>}
+      <div className={`space-y-1 ${hint ? "" : "mt-2"}`}>{children}</div>
     </section>
   );
 }
@@ -83,8 +85,6 @@ function RuleRow({
   empty,
   editLabel,
   onEdit,
-  onRemove,
-  removeLabel,
 }: {
   main: string;
   detail?: string;
@@ -92,8 +92,6 @@ function RuleRow({
   empty?: boolean;
   editLabel: string;
   onEdit: () => void;
-  onRemove?: () => void;
-  removeLabel?: string;
 }) {
   return (
     <div className="flex min-h-12 items-center gap-2">
@@ -107,25 +105,38 @@ function RuleRow({
       <IconButton label={editLabel} onClick={onEdit}>
         <Pencil size={18} aria-hidden />
       </IconButton>
-      {onRemove && (
-        <IconButton label={removeLabel ?? "Quitar"} onClick={onRemove}>
-          <Trash2 size={18} aria-hidden />
-        </IconButton>
-      )}
     </div>
   );
 }
 
-export function TellPlanScreen() {
-  const { mandate, refreshMandate, refreshState } = useStore();
+/** `embedded`: se muestra dentro de la pestaña Plan cuando aún no hay plan firmado; no hay a dónde regresar ni qué cancelar. */
+export function TellPlanScreen({ embedded = false }: { embedded?: boolean } = {}) {
+  const { mandate } = useStore();
+  if (!mandate)
+    return (
+      <Screen>
+        <Skeleton className="h-24" />
+      </Screen>
+    );
+  // el formulario nace del plan firmado: se monta una sola vez con él y desde ahí lo editado es de la persona
+  return <PlanEditor mandate={mandate} embedded={embedded} />;
+}
+
+/** Los mismos pasos del asistente, en el mismo orden: contactos, pagos, meta, tope de OK, y reserva y ahorro. */
+function PlanEditor({ mandate, embedded }: { mandate: MandateView; embedded: boolean }) {
+  const { app, refreshMandate, refreshPlan } = useStore();
   const { go, setDirty } = useRouter();
   const toast = useToast();
 
   const [text, setText] = useState("");
+  const [talk, setTalk] = useState(false);
+  const [beloConnected, setBeloConnected] = useState(false);
+  const [paying, setPaying] = useState<{ row: PaymentRow | null } | null>(null);
   const [preparedText, setPreparedText] = useState<string | null>(null);
   const [phase, setPhase] = useState<Phase>("idle");
   const [slow, setSlow] = useState(false);
-  const [form, setForm] = useState<Form>(EMPTY_FORM);
+  const [form, setForm] = useState<Form>(() => (mandate.mandate?.rules ? rulesToForm(mandate.mandate.rules) : EMPTY_FORM));
+  const firstPayments = useRef(new Set(paymentIds(form)));
   const [formEdited, setFormEdited] = useState(false);
   const [suggested, setSuggested] = useState<Set<string>>(new Set());
   const [warnings, setWarnings] = useState<{ text: string; done: boolean }[]>([]);
@@ -133,14 +144,26 @@ export function TellPlanScreen() {
   const [draftRules, setDraftRules] = useState<MandateDraft["rules"] | null>(null);
   const [target, setTarget] = useState<Target | null>(null);
   const [editOpen, setEditOpen] = useState(false);
-  const [register, setRegister] = useState<RegisterKind | null>(null);
   const [signOpen, setSignOpen] = useState(false);
   const [signing, setSigning] = useState(false);
   const [signError, setSignError] = useState<string | null>(null);
   const [confirmRedo, setConfirmRedo] = useState(false);
   const abort = useRef<AbortController | null>(null);
   const formRef = useRef<HTMLDivElement>(null);
+  const contacts = useMemo(() => contactsOf(mandate), [mandate]);
   const warningsRef = useRef<HTMLElement>(null);
+
+  // El estado de belo lo informa el mismo documento del asistente (lectura local, no llama a belo).
+  useEffect(() => {
+    let live = true;
+    api
+      .getOnboarding()
+      .then((v) => live && setBeloConnected(v.belo_connected))
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
 
   const dictation = useDictation({ max: MAX, onText: setText });
   const listening = dictation.listening;
@@ -158,13 +181,29 @@ export function TellPlanScreen() {
     return () => window.clearTimeout(t);
   }, [phase]);
 
+  // El tope de OK solo cambia una vez cada 24 h: mientras dura la espera el formulario conserva el firmado y no se edita.
+  const lockedUntil = thresholdLockedUntil(mandate, Date.now());
+  const signedThreshold = mandate.mandate?.rules.approval_threshold_minor;
+  const lockNote = lockedUntil ? thresholdLockNote(lockedUntil, mandate.timezone) : null;
+  useEffect(() => {
+    if (!lockedUntil || signedThreshold === undefined) return;
+    const kept = String(minorToMajor(signedThreshold)).replace(".", ",");
+    setForm((f) => (f.threshold === kept ? f : { ...f, threshold: kept }));
+    setSuggested((s) => {
+      if (!s.has("threshold")) return s;
+      const n = new Set(s);
+      n.delete("threshold");
+      return n;
+    });
+  }, [lockedUntil, signedThreshold, form.threshold, suggested]);
+
   const issues = useMemo(() => formIssues(form), [form]);
   const pendingReview = warnings.some((w) => !w.done);
   const canSign = dirty && formEdited && issues.length === 0 && !pendingReview && phase !== "preparing";
   // Con el formulario ya armado y la firma apagada, la pantalla dice qué falta y lleva al campo.
   const blockers = formEdited && phase !== "preparing" && !canSign ? issues : [];
   const unsigned = useMemo(
-    () => unsignedNames(form, (s) => mandate?.beneficiaries.find((b) => b.id === s.beneficiary_id)?.display_name),
+    () => unsignedNames(form, (s) => mandate.beneficiaries.find((b) => b.id === s.beneficiary_id)?.display_name),
     [form, mandate],
   );
   // Con pagos pero ninguno con destino (ni equipo ni apoyo completo) el botón dice por qué no hay qué firmar.
@@ -189,7 +228,6 @@ export function TellPlanScreen() {
   };
 
   async function prepare() {
-    if (!mandate) return;
     const ctl = new AbortController();
     abort.current = ctl;
     setPhase("preparing");
@@ -204,19 +242,18 @@ export function TellPlanScreen() {
       setDraftRules(draft.rules);
       setFormEdited(true);
       setPhase("ready");
+      setTalk(false);
       requestAnimationFrame(() => formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
     } catch (e) {
       if ((e as Error).name === "AbortError") {
         setPhase(preparedText === null ? "idle" : "ready");
         return;
       }
-      // Cualquier falla de la IA (503, red, endpoint ausente) deja el formulario vacío y editable.
-      setForm(EMPTY_FORM);
+      // Cualquier falla de la IA (503, red, endpoint ausente) deja el formulario como estaba, editable.
       setSuggested(new Set());
       setWarnings([]);
       setMissing([]);
       setDraftRules(null);
-      setFormEdited(false);
       setPhase("failed");
     }
   }
@@ -227,7 +264,6 @@ export function TellPlanScreen() {
   }
 
   async function sign() {
-    if (!mandate) return;
     setSigning(true);
     setSignError(null);
     try {
@@ -235,10 +271,14 @@ export function TellPlanScreen() {
       await api.saveMandate({
         base_version: mandate.mandate?.version ?? 0,
         rules,
-        acknowledged_warnings: warnings.filter((w) => w.done).map((w) => w.text),
+        acknowledged_warnings: [
+          ...warnings.filter((w) => w.done).map((w) => w.text),
+          // el orden lo eligió la persona en el editor de reparto: reordenar ya es la confirmación que pide el servidor
+          ...(rules.priority_order.indexOf("support") < rules.priority_order.indexOf("obligations") ? ["SUPPORT_BEFORE_OBLIGATIONS"] : []),
+        ],
       });
       setDirty(false);
-      await Promise.all([refreshMandate(), refreshState()]);
+      await refreshPlan();
       toast(
         unsigned.length
           ? `Plan firmado sin: ${unsigned.join(", ")}. Rige desde tu próximo ingreso.`
@@ -246,13 +286,17 @@ export function TellPlanScreen() {
       );
       setSignOpen(false);
       go("/plan");
+      if (embedded) window.scrollTo(0, 0);
     } catch (e) {
+      const cooldown = e instanceof ApiError ? thresholdCooldownMessage(e.code, e.details, mandate.timezone) : null;
+      if (cooldown) void refreshMandate();     // la vista de la espera pudo quedar vieja: se recarga y el campo se bloquea
       setSignError(
-        e instanceof ApiError && e.code === "MANDATE_VERSION_CONFLICT"
-          ? "Tu plan cambió mientras lo editabas. Vuelve a Plan para ver la versión vigente."
-          : e instanceof ApiError && e.code === "MANDATE_INVALID"
-            ? "Hay algo en el plan que no puedo firmar. Revísalo y vuelve a intentar."
-            : "No pude firmar ahora. Tu plan sigue igual y no se movió nada de tu dinero.",
+        cooldown ??
+          (e instanceof ApiError && e.code === "MANDATE_VERSION_CONFLICT"
+            ? "Tu plan cambió mientras lo editabas. Vuelve a Plan para ver la versión vigente."
+            : e instanceof ApiError && e.code === "MANDATE_INVALID"
+              ? mandateInvalidMessage(e.details)
+              : "No pude firmar ahora. Tu plan sigue igual y no se movió nada de tu dinero."),
       );
     } finally {
       setSigning(false);
@@ -261,141 +305,8 @@ export function TellPlanScreen() {
 
   /* --- descripción de la ventana de edición según el objetivo --- */
   const editor = useMemo<Editor | null>(() => {
-    if (!target || !mandate) return null;
-    const beneficiaries = mandate.beneficiaries;
-    if (target.type === "obl") {
-      const row = form.obligations.find((o) => o.id === target.id);
-      const dests = mandate.own_destinations.filter((d) => d.kind !== "own_goal");
-      const fields: Field[] = [
-        { name: "label", label: "Qué pagas", kind: "text", validate: required("Escribe qué pagas.") },
-        {
-          name: "due_day",
-          label: "Día del mes (1 a 28)",
-          kind: "text",
-          inputMode: "numeric",
-          validate: (v) => (isDay(v) ? null : "Elige un día entre 1 y 28."),
-        },
-        { name: "amount", label: "Monto", kind: "text", inputMode: "decimal", validate: positive("Escribe un monto mayor que cero.") },
-        { name: "currency", label: "Moneda en que se paga", kind: "select", options: CURRENCIES, validate: required("Elige la moneda.") },
-        {
-          name: "destination_id",
-          label: "Destino registrado",
-          kind: "select",
-          options: dests.map((d) => ({ value: d.id, label: d.label })),
-          validate: required("Elige un destino que ya hayas registrado."),
-        },
-      ];
-      return ed({
-        title: row ? `Editar ${row.label || "pago"}` : "Nuevo pago",
-        fields,
-        initial: row
-          ? { label: row.label, due_day: row.due_day, amount: row.amount, currency: row.currency, destination_id: row.destination_id }
-          : { label: "", due_day: "", amount: "", currency: "PEN", destination_id: "" },
-        apply: (v: Record<string, string>) =>
-          patch(
-            (f) => {
-              const next = {
-                id: row?.id ?? newId("obl"),
-                key: row?.key ?? newId("pay"),
-                label: v.label,
-                due_day: v.due_day,
-                amount: v.amount,
-                currency: v.currency as "PEN" | "ARS" | "USD",
-                destination_id: v.destination_id,
-              };
-              return {
-                ...f,
-                obligations: row ? f.obligations.map((o) => (o.id === row.id ? next : o)) : [...f.obligations, next],
-              };
-            },
-            row?.id,
-          ),
-      });
-    }
-    if (target.type === "team") {
-      const row = form.team.find((t) => t.id === target.id);
-      const fields: Field[] = [
-        {
-          name: "beneficiary_id",
-          label: "Colaborador registrado",
-          kind: "select",
-          options: beneficiaries.filter((b) => isTeamRole(b.relationship)).map((b) => ({ value: b.id, label: b.display_name })),
-          validate: required("Elige a un colaborador que ya hayas registrado."),
-        },
-        {
-          name: "project",
-          label: "Se le paga cuando cobras (nombre del proyecto o del pagador)",
-          kind: "text",
-          validate: required("Escribe el proyecto o el pagador, por ejemplo «Proyecto con agencia»."),
-        },
-        { name: "amount", label: "Monto", kind: "text", inputMode: "decimal", validate: positive("Escribe un monto mayor que cero.") },
-        { name: "currency", label: "Moneda que recibe", kind: "select", options: CURRENCIES, validate: required("Elige la moneda.") },
-      ];
-      return ed({
-        title: row ? "Editar pago al equipo" : "Nuevo pago al equipo",
-        fields,
-        initial: row
-          ? { beneficiary_id: row.beneficiary_id, project: row.project, amount: row.amount, currency: row.currency }
-          : { beneficiary_id: "", project: "", amount: "", currency: "USD" },
-        apply: (v: Record<string, string>) =>
-          patch(
-            (f) => {
-              const ben = beneficiaries.find((b) => b.id === v.beneficiary_id);
-              const next = {
-                id: row?.id ?? newId("team"),
-                beneficiary_id: v.beneficiary_id,
-                project: v.project,
-                amount: v.amount,
-                currency: v.currency as "PEN" | "ARS" | "USD",
-                destination_id: ben?.destinations[0]?.id ?? "",
-              };
-              return { ...f, team: row ? f.team.map((t) => (t.id === row.id ? next : t)) : [...f.team, next] };
-            },
-            row?.id,
-          ),
-      });
-    }
-    if (target.type === "sup") {
-      const row = form.support.find((s) => s.id === target.id);
-      const fields: Field[] = [
-        {
-          name: "beneficiary_id",
-          label: row?.hint_name && !row.beneficiary_id ? `Persona registrada (escribiste «${row.hint_name}»)` : "Persona registrada",
-          kind: "select",
-          options: beneficiaries
-            .filter((b) => !isTeamRole(b.relationship))
-            .map((b) => ({ value: b.id, label: `${b.display_name} (${b.relationship})` })),
-          validate: required("Elige a alguien que ya hayas registrado."),
-        },
-        { name: "purpose", label: "Para qué", kind: "text", validate: required("Escribe para qué es el apoyo.") },
-        { name: "amount", label: "Monto", kind: "text", inputMode: "decimal", validate: positive("Escribe un monto mayor que cero.") },
-        { name: "currency", label: "Moneda que recibe", kind: "select", options: CURRENCIES, validate: required("Elige la moneda.") },
-      ];
-      return ed({
-        title: row ? "Editar apoyo" : "Nuevo apoyo",
-        fields,
-        initial: row
-          ? { beneficiary_id: row.beneficiary_id, purpose: row.purpose, amount: row.amount, currency: row.currency }
-          : { beneficiary_id: "", purpose: "", amount: "", currency: "ARS" },
-        apply: (v: Record<string, string>) =>
-          patch(
-            (f) => {
-              const ben = beneficiaries.find((b) => b.id === v.beneficiary_id);
-              const next = {
-                id: row?.id ?? newId("sup"),
-                beneficiary_id: v.beneficiary_id,
-                purpose: v.purpose,
-                amount: v.amount,
-                currency: v.currency as "PEN" | "ARS" | "USD",
-                destination_id: ben?.destinations[0]?.id ?? "",
-              };
-              return { ...f, support: row ? f.support.map((s) => (s.id === row.id ? next : s)) : [...f.support, next] };
-            },
-            row?.id,
-          ),
-      });
-    }
-    if (target.type === "cap")
+    if (!target) return null;
+        if (target.type === "cap")
       return ed({
         title: "Tope de apoyo",
         fields: [{ name: "capPct", label: "Porcentaje de tu ingreso (1 a 100)", kind: "text", inputMode: "decimal", validate: (v: string) => (isPct(v) ? null : "Escribe un porcentaje entre 1 y 100.") } as Field],
@@ -409,10 +320,27 @@ export function TellPlanScreen() {
         initial: { buffer: form.buffer },
         apply: (v: Record<string, string>) => patch((f) => ({ ...f, buffer: v.buffer }), "buffer"),
       });
+    if (target.type === "income")
+      return ed({
+        title: "Meta de ingresos",
+        fields: [{ name: "income", label: "Lo que esperas cobrar este mes (USD)", kind: "text", inputMode: "decimal", validate: positive("Escribe un monto mayor que cero.") } as Field],
+        initial: { income: form.income },
+        apply: (v: Record<string, string>) => patch((f) => ({ ...f, income: v.income }), "income"),
+      });
     if (target.type === "threshold")
       return ed({
-        title: "Umbral de OK",
-        fields: [{ name: "threshold", label: "Pedir OK sobre (USD)", kind: "text", inputMode: "decimal", validate: positive("Escribe un monto mayor que cero.") } as Field],
+        title: "Tope de OK",
+        fields: [
+          {
+            name: "threshold",
+            label: "Pedir OK sobre (USD)",
+            kind: "text",
+            inputMode: "decimal",
+            validate: positive("Escribe un monto mayor que cero."),
+            disabled: lockedUntil !== null,
+            hint: lockNote ?? undefined,
+          } as Field,
+        ],
         initial: { threshold: form.threshold },
         apply: (v: Record<string, string>) => patch((f) => ({ ...f, threshold: v.threshold }), "threshold"),
       });
@@ -421,22 +349,34 @@ export function TellPlanScreen() {
       fields: [
         { name: "goalName", label: "Nombre de la meta", kind: "text", validate: required("Ponle un nombre a tu meta.") },
         { name: "goalTarget", label: "Meta (USD)", kind: "text", inputMode: "decimal", validate: positive("Escribe un monto mayor que cero.") },
-        { name: "surplusPct", label: "Porcentaje de lo que sobre (1 a 100)", kind: "text", inputMode: "decimal", validate: (v: string) => (isPct(v) ? null : "Escribe un porcentaje entre 1 y 100.") },
+        { name: "surplusPct", label: "Porcentaje de lo que sobre (0 a 100)", kind: "text", inputMode: "decimal", validate: (v: string) => (isShare(v) ? null : "Escribe un porcentaje entre 0 y 100.") },
       ] as Field[],
       initial: { goalName: form.goalName, goalTarget: form.goalTarget, surplusPct: form.surplusPct },
       apply: (v: Record<string, string>) =>
         patch((f) => ({ ...f, goalName: v.goalName, goalTarget: v.goalTarget, surplusPct: v.surplusPct }), "savings"),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [target, form, mandate]);
+  }, [target, form, lockedUntil, lockNote]);
 
-  const targetKey = target ? `${target.type}-${"id" in target ? (target.id ?? "nuevo") : ""}-${editOpen ? "o" : "c"}` : "none";
+  const targetKey = target ? `${target.type}-${editOpen ? "o" : "c"}` : "none";
   const preparing = phase === "preparing";
-  const money = (amount: string, cur: string) => (isPositive(amount) ? fmtMinor(majorToMinor(num(amount)), cur) : "Sin definir");
+  const money = (amount: string, cur: string) => (isPositive(amount) ? fmtMinor(majorToMinor(num(amount)), cur) : "sin definir");
+  const payments = useMemo(() => formPayments(form), [form]);
 
   const fix = (t: IssueTarget | null) => {
-    if (t) edit(t);
+    if (!t) return;
+    if ("id" in t) {
+      const item = payments.find((p) => p.row.id === t.id);
+      if (item) setPaying({ row: item.row });
+      return;
+    }
+    edit(t);
   };
+
+  // «Reserva» es una cifra y, si se puede, qué parte de la meta es (lo que el asistente calcula: 10 %).
+  const bufferShare = isPositive(form.buffer) && isPositive(form.income) ? Math.round((num(form.buffer) / num(form.income)) * 100) : null;
+  const surplus = isShare(form.surplusPct) ? num(form.surplusPct) : null;
+  const cuts = form.cuts ?? selectionOfSchedule(null);
 
   const footer = (
     <div>
@@ -473,8 +413,8 @@ export function TellPlanScreen() {
           Se firmará sin: {unsigned.join(", ")}.
         </p>
       )}
-      <div className="flex items-center justify-between gap-3">
-        <Button onClick={() => go("/plan")}>Cancelar</Button>
+      <div className={`flex items-center gap-3 ${embedded ? "justify-end" : "justify-between"}`}>
+        {!embedded && <Button onClick={() => go("/plan")}>Cancelar</Button>}
         <Button
           variant="primary"
           disabled={!canSign}
@@ -489,91 +429,110 @@ export function TellPlanScreen() {
 
   return (
     <Screen footer={footer}>
-      <PageHeader
-        title="Cuéntame tu plan"
-        actions={
-          <Button compact icon={<ArrowLeft size={16} aria-hidden />} onClick={() => go("/plan")}>
-            Regresar
-          </Button>
-        }
-      />
+      {embedded ? (
+        <PageHeader title="Tu plan" subtitle={`Hola, ${app?.persona.display_name.split(" ")[0] ?? ""}`} />
+      ) : (
+        <PageHeader
+          title="Cambiar tu plan"
+          actions={
+            <Button compact icon={<ArrowLeft size={16} aria-hidden />} onClick={() => go("/plan")}>
+              Regresar
+            </Button>
+          }
+        />
+      )}
 
-      {/* Caja de texto */}
-      <label htmlFor="plan-text" className="sr-only">
-        Tu plan en tus palabras
-      </label>
-      <textarea
-        id="plan-text"
-        rows={5}
-        value={text}
-        readOnly={preparing || listening}
-        placeholder={PLACEHOLDER}
-        onChange={(e) => setText(e.target.value)}
-        aria-invalid={tooLong || undefined}
-        aria-describedby="plan-text-help"
-        className="w-full resize-none rounded-md border border-border-strong bg-surface p-3 t-body placeholder:text-faint read-only:bg-surface-2"
-      />
-      <div id="plan-text-help" className="mt-1 flex items-start justify-between gap-3 t-small text-muted">
-        <span>
-          {tooLong ? (
-            <span role="alert" className="font-medium text-bloq">
-              Es muy largo. Resúmelo a {MAX} caracteres.
-            </span>
-          ) : (
-            "Escríbelo como se lo dirías a alguien."
-          )}
-        </span>
-        <span className="money shrink-0">
-          {text.length}/{MAX}
-        </span>
-      </div>
-
-      <div className="mt-3 flex flex-wrap gap-2">
+      {/* Contárselo con tus palabras: acción secundaria, el plan se arma abajo igual que en el asistente */}
+      <div className="mb-3">
         <Button
           compact
-          variant={listening ? "primary" : "secondary"}
-          icon={listening ? <Square size={16} aria-hidden /> : <Mic size={16} aria-hidden />}
-          aria-label={listening ? "Detener el dictado" : "Dictar mi plan con el micrófono"}
-          aria-expanded={dictation.supported ? undefined : dictation.help !== null}
-          disabled={preparing}
-          onClick={() => dictation.toggle(text)}
+          icon={<Mic size={16} aria-hidden />}
+          aria-expanded={talk}
+          aria-controls="plan-talk"
+          onClick={() => setTalk((t) => !t)}
         >
-          {listening ? "Detener" : "Dictar mi plan"}
-        </Button>
-        <Button compact icon={<Sparkles size={16} aria-hidden />} disabled={preparing || listening} onClick={() => setText(EXAMPLE_PLAN)}>
-          Usar ejemplo de Lucía
+          Contárselo con mis palabras
         </Button>
       </div>
-      {/* Región viva: el lector de pantalla anuncia «Escuchando…», el tope y la ayuda sin que se mueva el foco. */}
-      <div role="status" aria-live="polite" className="mt-2 t-small text-muted empty:hidden">
-        {listening ? LISTENING_TEXT : (dictation.notice ?? dictation.help)}
-      </div>
-      {dictation.error && (
-        <p role="alert" className="mt-2 t-small font-medium text-bloq">
-          {dictation.error}
-        </p>
-      )}
-      <Button
-        full
-        variant="secondary"
-        className="mt-3"
-        loading={preparing}
-        loadingText="Preparando…"
-        disabled={!canPrepare}
-        onClick={requestPrepare}
-      >
-        Preparar mi plan
-      </Button>
-      {preparing && slow && (
-        <div className="mt-2 flex items-center justify-between gap-3 t-small text-muted" role="status">
-          <span>Está tardando más de lo normal.</span>
-          <Button compact onClick={() => abort.current?.abort()}>
-            Cancelar
+      {talk && (
+        <section id="plan-talk" className="mb-4 rounded-lg border border-border bg-surface p-4 anim-fade">
+          <label htmlFor="plan-text" className="mb-1 block t-small font-semibold">
+            Tu plan en tus palabras
+          </label>
+          <textarea
+            id="plan-text"
+            rows={5}
+            value={text}
+            readOnly={preparing || listening}
+            placeholder={PLACEHOLDER}
+            onChange={(e) => setText(e.target.value)}
+            aria-invalid={tooLong || undefined}
+            aria-describedby="plan-text-help"
+            className="w-full resize-none rounded-md border border-border-strong bg-surface p-3 t-body placeholder:text-faint read-only:bg-surface-2"
+          />
+          <div id="plan-text-help" className="mt-1 flex items-start justify-between gap-3 t-small text-muted">
+            <span>
+              {tooLong ? (
+                <span role="alert" className="font-medium text-bloq">
+                  Es muy largo. Resúmelo a {MAX} caracteres.
+                </span>
+              ) : (
+                "Escríbelo como se lo dirías a alguien."
+              )}
+            </span>
+            <span className="money shrink-0">
+              {text.length}/{MAX}
+            </span>
+          </div>
+
+          <div className="mt-3 flex flex-wrap gap-2">
+            <Button
+              compact
+              variant={listening ? "primary" : "secondary"}
+              icon={listening ? <Square size={16} aria-hidden /> : <Mic size={16} aria-hidden />}
+              aria-label={listening ? "Detener el dictado" : "Dictar mi plan con el micrófono"}
+              aria-expanded={dictation.supported ? undefined : dictation.help !== null}
+              disabled={preparing}
+              onClick={() => dictation.toggle(text)}
+            >
+              {listening ? "Detener" : "Dictar mi plan"}
+            </Button>
+            <Button compact icon={<Sparkles size={16} aria-hidden />} disabled={preparing || listening} onClick={() => setText(EXAMPLE_PLAN)}>
+              Usar ejemplo de Lucía
+            </Button>
+          </div>
+          {/* Región viva: el lector de pantalla anuncia «Escuchando…», el tope y la ayuda sin que se mueva el foco. */}
+          <div role="status" aria-live="polite" className="mt-2 t-small text-muted empty:hidden">
+            {listening ? LISTENING_TEXT : (dictation.notice ?? dictation.help)}
+          </div>
+          {dictation.error && (
+            <p role="alert" className="mt-2 t-small font-medium text-bloq">
+              {dictation.error}
+            </p>
+          )}
+          <Button
+            full
+            variant="secondary"
+            className="mt-3"
+            loading={preparing}
+            loadingText="Preparando…"
+            disabled={!canPrepare}
+            onClick={requestPrepare}
+          >
+            Preparar mi plan
           </Button>
-        </div>
+          {preparing && slow && (
+            <div className="mt-2 flex items-center justify-between gap-3 t-small text-muted" role="status">
+              <span>Está tardando más de lo normal.</span>
+              <Button compact onClick={() => abort.current?.abort()}>
+                Cancelar
+              </Button>
+            </div>
+          )}
+        </section>
       )}
       {textChanged && !preparing && (
-        <div className="mt-3">
+        <div className="mb-3">
           <Notice
             icon={Sparkles}
             tone="neutral"
@@ -590,16 +549,14 @@ export function TellPlanScreen() {
       )}
 
       {phase === "failed" && (
-        <div className="mt-4">
+        <div className="mb-3">
           <Notice icon={CircleAlert} role="status">
-            No pude leer tu texto. Te dejo el formulario vacío para que lo completes tú.
+            No pude leer tu texto. Tu plan sigue como estaba: complétalo tú aquí abajo.
           </Notice>
         </div>
       )}
 
-      <div ref={formRef} className="mt-6 scroll-mt-4">
-        <h2 className="t-h2 mb-3">Revisa y corrige</h2>
-
+      <div ref={formRef} className="scroll-mt-4">
         {preparing ? (
           <div className="space-y-3" aria-busy="true" aria-label="Preparando tu plan">
             {[0, 1, 2].map((n) => (
@@ -613,86 +570,36 @@ export function TellPlanScreen() {
                 <Notice icon={CircleAlert}>Falta completar: {missing.join(", ")}.</Notice>
               </div>
             )}
+
+            <Group title="Tus contactos">
+              <ContactsPanel connected={beloConnected} payments={payments.map((p) => p.row)} />
+            </Group>
+
             <Group title="Tus pagos">
-              {form.obligations.map((o) => (
-                <RuleRow
-                  key={o.id}
-                  main={o.label || "Pago sin nombre"}
-                  detail={obligationPendingReason(o) ?? `día ${o.due_day || "—"} · ${money(o.amount, o.currency)}`}
-                  empty={obligationPendingReason(o) !== null}
-                  suggested={suggested.has(o.id)}
-                  editLabel={`Editar ${o.label || "pago"}`}
-                  removeLabel={`Quitar ${o.label || "pago"}`}
-                  onEdit={() => edit({ type: "obl", id: o.id })}
-                  onRemove={() => patch((f) => ({ ...f, obligations: f.obligations.filter((x) => x.id !== o.id) }))}
-                />
-              ))}
-              {!form.obligations.length && <p className="t-small text-muted">Aún no hay pagos propios.</p>}
-              <div className="flex flex-wrap gap-2">
-                <Button compact icon={<Plus size={16} aria-hidden />} onClick={() => edit({ type: "obl", id: null })}>
-                  Nuevo pago
-                </Button>
-                <Button compact icon={<Plus size={16} aria-hidden />} onClick={() => setRegister("biller")}>
-                  Nuevo destino de pago
-                </Button>
-              </div>
-            </Group>
-
-            <Group title="Tu equipo">
-              {form.team.map((t) => {
-                const who = mandate?.beneficiaries.find((b) => b.id === t.beneficiary_id);
-                return (
-                  <RuleRow
-                    key={t.id}
-                    main={`${who?.display_name ?? "Colaborador"} · ${TEAM_PURPOSE}`}
-                    detail={`${money(t.amount, t.currency)} cuando cobras «${t.project || "—"}»`}
-                    suggested={suggested.has(t.id)}
-                    editLabel={`Editar pago a ${who?.display_name ?? "colaborador"}`}
-                    removeLabel={`Quitar pago a ${who?.display_name ?? "colaborador"}`}
-                    onEdit={() => edit({ type: "team", id: t.id })}
-                    onRemove={() => patch((f) => ({ ...f, team: f.team.filter((x) => x.id !== t.id) }))}
-                  />
-                );
-              })}
-              {!form.team.length && <p className="t-small text-muted">Aún no le pagas a ningún colaborador.</p>}
-              <div className="flex flex-wrap gap-2">
-                <Button compact icon={<Plus size={16} aria-hidden />} onClick={() => edit({ type: "team", id: null })}>
-                  Nuevo pago al equipo
-                </Button>
-                <Button compact icon={<Plus size={16} aria-hidden />} onClick={() => setRegister("collaborator")}>
-                  Nuevo colaborador
-                </Button>
-              </div>
-            </Group>
-
-            <Group title="Apoyo">
-              {form.support.map((s) => {
-                const who = mandate?.beneficiaries.find((b) => b.id === s.beneficiary_id);
-                return (
-                  <RuleRow
-                    key={s.id}
-                    main={supportTitle(who?.display_name, s.hint_name, s.purpose)}
-                    detail={supportPendingReason(s) ?? money(s.amount, s.currency)}
-                    empty={supportPendingReason(s) !== null}
-                    suggested={suggested.has(s.id)}
-                    editLabel={`Editar ${who?.display_name ?? s.hint_name ?? "apoyo"}`}
-                    removeLabel={`Quitar ${who?.display_name ?? s.hint_name ?? "apoyo"}`}
-                    onEdit={() => edit({ type: "sup", id: s.id })}
-                    onRemove={() => patch((f) => ({ ...f, support: f.support.filter((x) => x.id !== s.id) }))}
-                  />
-                );
-              })}
-              {!form.support.length && <p className="t-small text-muted">Aún no hay apoyo a nadie.</p>}
-              <div className="flex flex-wrap gap-2">
-                <Button compact icon={<Plus size={16} aria-hidden />} onClick={() => edit({ type: "sup", id: null })}>
-                  Nuevo apoyo
-                </Button>
-                <Button compact icon={<Plus size={16} aria-hidden />} onClick={() => setRegister("person")}>
-                  Nueva persona
-                </Button>
-              </div>
+              {payments.length === 0 ? (
+                <p className="t-small text-muted">Aún no hay pagos. Agrega el primero.</p>
+              ) : (
+                <ul className="divide-y divide-border">
+                  {payments.map(({ row, pending, fallbackName }) => (
+                    <PaymentListLine
+                      key={row.id}
+                      name={contactOfRow(contacts, row)?.name ?? fallbackName}
+                      kind={row.kind}
+                      when={paymentDetail(row)}
+                      amount={row.amount_minor > 0 ? fmtMinor(row.amount_minor, row.currency) : "Sin monto"}
+                      problem={pending}
+                      fresh={!firstPayments.current.has(row.id)}
+                      onEdit={() => setPaying({ row })}
+                      onRemove={() => patch((f) => removePayment(f, row.id))}
+                    />
+                  ))}
+                </ul>
+              )}
+              <Button compact className="mt-2" icon={<Plus size={16} aria-hidden />} onClick={() => setPaying({ row: null })}>
+                Nuevo pago
+              </Button>
               <RuleRow
-                main={isPct(form.capPct) ? `Tope: ${form.capPct} % de tu ingreso` : "Tope: sin definir"}
+                main={isPct(form.capPct) ? `Tope de apoyo: ${form.capPct} % de tu ingreso` : "Tope de apoyo: sin definir"}
                 empty={!isPct(form.capPct)}
                 suggested={suggested.has("cap")}
                 editLabel="Editar tope de apoyo"
@@ -700,25 +607,17 @@ export function TellPlanScreen() {
               />
             </Group>
 
-            <Group title="Reserva y ahorro">
+            <Group title="Meta de ingresos">
               <RuleRow
-                main={`Reserva ${money(form.buffer, "USD")}`}
-                empty={!isPositive(form.buffer)}
-                suggested={suggested.has("buffer")}
-                editLabel="Editar reserva"
-                onEdit={() => edit({ type: "buffer" })}
-              />
-              <RuleRow
-                main={form.goalName ? `Ahorro ${form.surplusPct || "—"} % → ${form.goalName}` : "Ahorro: sin definir"}
-                detail={isPositive(form.goalTarget) ? `Meta ${money(form.goalTarget, "USD")}` : undefined}
-                empty={!form.goalName}
-                suggested={suggested.has("savings")}
-                editLabel="Editar ahorro"
-                onEdit={() => edit({ type: "savings" })}
+                main={isPositive(form.income) ? `Esperas cobrar ${money(form.income, "USD")} este mes` : "Meta de ingresos: sin definir"}
+                empty={!isPositive(form.income)}
+                suggested={suggested.has("income")}
+                editLabel="Editar meta de ingresos"
+                onEdit={() => edit({ type: "income" })}
               />
             </Group>
 
-            <Group title="OK">
+            <Group title="Tope de OK">
               <RuleRow
                 main={
                   isPositive(form.threshold)
@@ -729,8 +628,50 @@ export function TellPlanScreen() {
                 }
                 empty={!isPositive(form.threshold)}
                 suggested={suggested.has("threshold")}
-                editLabel="Editar umbral de OK"
+                detail={lockNote ?? undefined}
+                editLabel={lockNote ? "Ver tope de OK" : "Editar tope de OK"}
                 onEdit={() => edit({ type: "threshold" })}
+              />
+            </Group>
+
+            <CutPlanPicker
+              card
+              choice={cuts.choice}
+              day={cuts.day}
+              time={cuts.time}
+              customLabel={cuts.custom ? customLabel(cuts) : undefined}
+              onChoice={(choice) => patch((f) => ({ ...f, cuts: { ...cuts, choice } }))}
+              onDay={(day) => patch((f) => ({ ...f, cuts: { ...cuts, day } }))}
+              onTime={(time) => patch((f) => ({ ...f, cuts: { ...cuts, time } }))}
+              footer={embedded ? undefined : <CutNowControls />}
+            />
+
+            <Group title="Reserva y ahorro">
+              <RuleRow
+                main={isPositive(form.buffer) ? `Reserva: ${money(form.buffer, "USD")}` : "Reserva: sin definir"}
+                detail={`Lo que Elo deja guardado para imprevistos: en cada corte repone tu reserva hasta ese monto${
+                  bufferShare !== null ? ` (hoy, ${bufferShare} % de tu meta)` : ""
+                }.`}
+                empty={!isPositive(form.buffer)}
+                suggested={suggested.has("buffer")}
+                editLabel="Editar reserva"
+                onEdit={() => edit({ type: "buffer" })}
+              />
+              <RuleRow
+                main={form.goalName ? `Ahorro: ${surplus ?? "—"} % de lo que sobre → ${form.goalName}` : "Ahorro: sin definir"}
+                detail={
+                  form.goalName
+                    ? `${
+                        surplus === 0
+                          ? "Hoy no aparta nada: lo que sobra se queda en tu cuenta."
+                          : `De lo que sobre después de pagar todo, Elo manda el ${surplus} % a tu alcancía «${form.goalName}».`
+                      }${isPositive(form.goalTarget) ? ` Objetivo de la alcancía: ${money(form.goalTarget, "USD")}.` : ""}`
+                    : undefined
+                }
+                empty={!form.goalName}
+                suggested={suggested.has("savings")}
+                editLabel="Editar ahorro"
+                onEdit={() => edit({ type: "savings" })}
               />
             </Group>
 
@@ -775,7 +716,20 @@ export function TellPlanScreen() {
           }}
         />
       )}
-      <RegisterSheet kind={register} onClose={() => setRegister(null)} />
+      <PaymentSheet
+        key={paying?.row?.id ?? (paying ? "nuevo" : "cerrado")}
+        open={paying !== null}
+        row={paying?.row ?? null}
+        contacts={contacts}
+        taken={paymentIds(form)}
+        error={null}
+        saving={false}
+        onClose={() => setPaying(null)}
+        onSave={(next) => {
+          patch((f) => upsertPayment(f, next, contactOfRow(contacts, next)?.name ?? "Pago"));
+          setPaying(null);
+        }}
+      />
 
       <Sheet
         open={signOpen}
@@ -821,4 +775,21 @@ export function TellPlanScreen() {
       />
     </Screen>
   );
+}
+
+/** Qué arreglar, en palabras, según el primer motivo con que el servidor rechazó la firma. */
+const ISSUE_TEXT: Record<string, string> = {
+  UNREGISTERED_DESTINATION: "Un pago va a una cuenta que ya no está registrada. Edita ese pago y elige la cuenta del contacto.",
+  UNKNOWN_BENEFICIARY: "Un pago es para un contacto que ya no existe. Quita ese pago o elige otro contacto.",
+  DESTINATION_BENEFICIARY_MISMATCH: "Un pago usa la cuenta de otro contacto. Edita ese pago y elige la cuenta correcta.",
+  OBLIGATION_DESTINATION_KIND: "Un pago propio va a un tipo de cuenta que no sirve para pagos. Edita ese pago.",
+  SUPPORT_BENEFICIARY_IS_TEAM: "Un apoyo va a alguien de tu equipo. Para el equipo usa un pago de tipo equipo.",
+  TEAM_BENEFICIARY_NOT_COLLABORATOR: "Un pago de equipo va a alguien que no es colaborador. Cambia el tipo del pago.",
+  DUPLICATE_KEY: "Hay dos pagos repetidos. Quita uno.",
+  SUPPORT_BEFORE_OBLIGATIONS: "El orden pone el apoyo antes que tus pagos. Vuelve a guardar el orden de reparto.",
+};
+
+export function mandateInvalidMessage(details?: { path: string; code: string }[]): string {
+  const first = details?.find((d) => ISSUE_TEXT[d.code]);
+  return first ? ISSUE_TEXT[first.code] : "Hay algo en el plan que no puedo firmar. Revisa tus pagos y vuelve a intentar.";
 }

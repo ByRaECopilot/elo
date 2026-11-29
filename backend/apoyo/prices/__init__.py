@@ -73,6 +73,7 @@ class BeloPublicPriceFeed:
         self._last: QuoteRecord | None = None
         self._last_attempt: datetime | None = None
         self._last_failed = False
+        self._band_cache: tuple[datetime, list] | None = None
 
     async def refresh(self) -> list[QuoteRecord]:
         now = self._clock()
@@ -109,6 +110,28 @@ class BeloPublicPriceFeed:
             return QuoteRecord(uuid.uuid4().hex, pair, str(item["bid"]), str(item["ask"]),
                                None if spread is None else str(spread), "ok", None, now)
         raise ValueError(f"par {pair} ausente")
+
+    async def pair_band(self, pair_codes: tuple[str, ...], now: datetime) -> tuple[Decimal, Decimal] | None:
+        """(bid, ask) PÚBLICOS de belo para el primer par de `pair_codes` que publique, o None (nunca lanza). Se lee la misma
+        lista pública que usa la cotización del peso, con caché corta; no se inventa nada si el par no está."""
+        try:
+            cached = self._band_cache
+            if cached is None or (now - cached[0]).total_seconds() > self.settings.price_refresh_s:
+                data = await asyncio.wait_for(self._get(self.settings.price_url, self.settings.price_timeout_s),
+                                              self.settings.price_timeout_s + 1)
+                if not isinstance(data, list):
+                    return None
+                cached = self._band_cache = (now, data)
+            for code in pair_codes:
+                for item in cached[1]:
+                    if isinstance(item, dict) and item.get("pairCode") == code:
+                        bid, ask = Decimal(str(item["bid"])), Decimal(str(item["ask"]))
+                        if bid.is_finite() and ask.is_finite() and 0 < bid <= ask:
+                            return bid, ask
+            return None
+        except Exception as exc:  # noqa: BLE001 — sin precio público no hay con qué comparar: el que llama falla cerrado
+            log.warning("pair_band_failed type=%s", type(exc).__name__)
+            return None
 
     def last_quote(self) -> QuoteRecord | None:
         if self._last is None and self._store is not None:
@@ -158,6 +181,10 @@ class FixedPriceFeed:
         self.ars = ars
         self.source = source
         self._clock = clock or (lambda: datetime.now(UTC))
+        self.bands: dict[str, tuple[Decimal, Decimal]] = {}      # (bid, ask) públicos por par, para las pruebas
+
+    async def pair_band(self, pair_codes: tuple[str, ...], now: datetime) -> tuple[Decimal, Decimal] | None:
+        return next((self.bands[c] for c in pair_codes if c in self.bands), None)
 
     async def usd_rate(self, pay_currency: str, now: datetime) -> FxResolution:
         if pay_currency == "ARS":

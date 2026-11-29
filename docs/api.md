@@ -77,7 +77,7 @@ Los 422 añaden `details: [{ "path": "...", "code": "..." }]` dentro de `error`.
 | 429 | `RATE_LIMITED` | Límite de frecuencia; incluye `Retry-After` |
 | 500 | `INTERNAL_ERROR` | Fallo no controlado; la traza va al log, nunca a la respuesta |
 | 502 | `BELO_UNAVAILABLE` | No se pudo leer belo |
-| 503 | `AUTH_UNAVAILABLE`, `BELO_SITE_NOT_ENABLED` | No se pudieron obtener los certificados de Google; belo aún no habilita este dominio |
+| 503 | `AUTH_UNAVAILABLE`, `BELO_SITE_NOT_ENABLED` | No se pudieron obtener los certificados de Google; belo no aceptó el registro del cliente |
 
 ## Endpoints
 
@@ -94,7 +94,7 @@ Los 422 añaden `details: [{ "path": "...", "code": "..." }]` dentro de `error`.
 
 | Método y ruta | Respuesta | Notas |
 |---|---|---|
-| `GET /state` | `AppState` | Saldos, mes, período, aprobaciones pendientes, estado del LLM y de Telegram, versión del plan y de dónde salen los datos (`data_source`, `proposal_mode`; ver abajo) |
+| `GET /state` | `AppState` | Saldos, mes, período, aprobaciones pendientes, estado del LLM y de Telegram, versión del plan, de dónde salen los datos (`data_source`, `proposal_mode`; ver abajo) y lo que la billetera puede hacer (`capabilities`, `capabilities_on_connect`) |
 | `GET /feed?limit=50` | `{intents: Intent[]}` | De 1 a 200, más nuevo primero. En modo propuesta, las líneas del corte llegan con estado `proposed` (o `expired` si ya venció su mes) |
 | `GET /period` | `PeriodView` | Cobros sin repartir, próximo corte, vista previa de lo que haría un corte ahora y `shortfall` (los avisos de faltante vigentes; `[]` si no hay). No escribe |
 | `GET /cuts?limit=20` | `{cuts: CutRunBrief[]}` | De 1 a 100 |
@@ -111,7 +111,7 @@ Los 422 añaden `details: [{ "path": "...", "code": "..." }]` dentro de `error`.
 | Campo | Valores | Significado |
 |---|---|---|
 | `data_source` | `"simulated"` o `"belo_real"` | `belo_real` solo en una cuenta `owner` con belo vinculado (o con movimientos reales ya observados). La demo y las cuentas sin belo son siempre `simulated` |
-| `proposal_mode` | `true` o `false` | `true` cuando `data_source` es `belo_real`: el corte reparte pero **no mueve dinero**; cada línea es una propuesta |
+| `proposal_mode` | `true` o `false` | `true` cuando la billetera no declara `transfer` (hoy, con `data_source` `belo_real`): el corte reparte pero **no mueve dinero**; cada línea es una propuesta |
 
 En `GET /state`, `simulated` es `false` en modo real. En `GET /summary` hay además `proposed`, un `Money` con
 lo que está repartido solo como propuesta, y las líneas de pagos, apoyo, ahorro y reserva llevan «(propuesta)»
@@ -177,7 +177,7 @@ otros: `SUPPORT_BEFORE_OBLIGATIONS` (falta el acuse en `acknowledged_warnings`),
 
 | Método y ruta | Cuerpo | Notas |
 |---|---|---|
-| `POST /approvals/{approval_id}/decision` | `{decision: "approve" \| "reject"}` | Devuelve la intención. 404 si no es del espacio; 409 si ya se decidió, venció o el agente está en pausa |
+| `POST /approvals/{approval_id}/decision` | `{decision: "approve" \| "reject", acceptance?: string}` | Devuelve la intención. `acceptance` es obligatorio solo al aprobar una transferencia real a otra cuenta: la frase exacta que trae la intención en `transfer_acceptance` («Acepto transferir 5.00 USDT a otras cuentas»; sin distinguir mayúsculas ni espacios de más). 404 si no es del espacio; 409 si ya se decidió, venció o el agente está en pausa; 422 `TRANSFER_ACCEPTANCE_REQUIRED` si falta la frase o no coincide (no se mueve nada). Por Telegram, el botón Aprobar pide la frase y se aprueba respondiendo al aviso con ella |
 | `POST /pause` | `{paused: boolean}` | Pausa o reanuda al agente del espacio |
 
 El orden de las comprobaciones al decidir es fijo: la aprobación existe y es del espacio (si decide un
@@ -186,11 +186,34 @@ decidida, responde 409; después, si hay pausa o kill switch, 409 `AGENT_PAUSED`
 plazo ya pasó, se registra el vencimiento y responde 409 `APPROVAL_EXPIRED`. Solo entonces se guarda la
 decisión y, si fue aprobar, se ejecuta.
 
+### Órdenes por chat o voz
+
+| Método y ruta | Cuerpo | Notas |
+|---|---|---|
+| `POST /orders` | `{text}` (1 a 500 caracteres) | Una llamada al modelo. Lee la orden, la arma y deja la intención esperando tu OK; **no ejecuta**. 404 si las órdenes están apagadas. Con una transferencia por belo (`ORDERS_TRANSFER_ENABLED=1`, espacio habilitado) el `message` trae la cotización de belo (monto, comisión, cambio, vencimiento); `kind` es `blocked` si un tope duro la frena (1 USDT por operación o por día, kill switch), `unavailable` si belo no cotizó (no se movió nada) y `proposed` si no hay riel (cuenta bancaria, otra moneda). Una orden de **cambio** («Pasa 1 USDT a soles», «Convierte 10 soles a USDT») se lee con código y responde igual: `approval` con la cotización y el precio público de belo, `blocked` por el tope (1 USDT por operación y por día, sumado con las transferencias), `unavailable` si belo no cotizó o el precio se sale de la banda pública, y `asked` si el cambio está apagado |
+
+Respuesta (200): `{kind, message, register, intent}`.
+
+| `kind` | Qué pasó | `intent` |
+|---|---|---|
+| `approval` | Quedó armada y espera tu OK: se decide con `POST /approvals/{id}/decision`, como cualquier envío | La intención con `order: true`, `status: "pending_approval"` y su `approval` |
+| `proposed` | La billetera de la cuenta no declara `transfer` (belo de solo lectura), o no hay riel para esa orden (cuenta bancaria u otra moneda con belo real): queda como propuesta y no hay OK que dar | La intención con `status: "proposed"` |
+| `blocked` | El guardián la frenó (tope por movimiento, tope mensual de apoyo —en 0 sin un cobro repartido—, kill switch, pausa, saldo, cuenta sin confirmar…); `message` dice por qué | La intención con `status: "blocked"` y su veredicto |
+| `new_account` | La cuenta o el nombre no está registrado: no se usa. `register: true` lleva a registrarla con su palabra secreta | `null` |
+| `asked` | Falta un dato (monto, moneda, a cuál de dos cuentas, o no era una orden); `message` lo pide. Si ya había una orden igual (mismo destino, monto y moneda) esperando OK desde hace menos de 10 minutos, `message` es «Ya tienes ese pago esperando tu OK.» | `null`, o la tarjeta de esa orden si era repetida |
+| `unavailable` | No pude leerla ahora (modelo caído o sin cotización); no se movió nada | `null` |
+
+La intención de una orden lleva `order: true` en todas las rutas que devuelven intenciones (`/feed`, `/cuts/{id}`,
+la decisión). Una orden **no es un corte**: no aparece en `GET /cuts`, no cambia `latest_cut` ni mueve el calendario
+del plan. Cuenta 30 cada 10 minutos por sesión, como el borrador. Por Telegram, un texto libre que parece una orden
+(«Paga…», «Mándale…», «Transfiere…») sigue el mismo camino y el OK llega con los botones Aprobar / No enviar.
+
 ### Telegram
 
 | Método y ruta | Notas |
 |---|---|
 | `POST /telegram/owner-invite` | Devuelve `{url, expires_at, expires_local}` para vincular tu chat. 10 por hora y por sesión |
+| `POST /telegram/disconnect` | Desvincula el chat de Telegram de la dueña de TU espacio (sesión + Origin + CSRF; cuerpo vacío). Responde `{connected: false}`, idempotente. La demo recibe 403 `DEMO_NOT_DISCONNECTABLE`. No borra historial: agrega un vínculo de baja. 10 por hora y por espacio |
 | `POST /beneficiaries/{id}/telegram-invite` | Lo mismo, para el chat de un familiar |
 | `POST /api/telegram/webhook` | Recibe los updates. 404 si el secreto no coincide o el modo no es `webhook` |
 
@@ -207,10 +230,15 @@ Existe solo para espacios `owner` y solo si el servidor tiene una `BELO_TOKEN_KE
 
 | Método y ruta | Notas |
 |---|---|
-| `GET /belo/connect` | `{url}` de autorización. 502 si belo no responde; 503 `BELO_SITE_NOT_ENABLED` si belo aún no acepta este dominio |
+| `GET /belo/connect` | `{url, mode}`: la URL de autorización y cómo termina la conexión. `mode: "direct"`: se navega a `url` y belo vuelve solo a `/belo/callback`. `mode: "paste"` (`LOOPBACK_PASTE_ENABLED`, encendido por defecto en prod): belo solo acepta loopback, así que la persona abre `url` en otra pestaña, aprueba y pega la dirección de vuelta en `POST /belo/paste`. 502 si belo no responde; 503 `BELO_SITE_NOT_ENABLED` si belo rechaza el registro del cliente |
+| `POST /belo/paste` | Solo con `mode: "paste"` (si no, 404). Sesión y CSRF. Cuerpo `{url}` (máx. 4096 caracteres): la dirección de la barra de belo tras aprobar. Responde `{connected: true}`. Errores `400` con `error.code` estable: `BELO_PASTE_NOT_BELO_URL` (no es `http://127.0.0.1:<puerto>/callback` ni su variante `localhost`; credenciales, puerto o ruta distintos, parámetros repetidos), `BELO_PASTE_NO_CODE` (sin `code`), `BELO_PASTE_DENIED` (belo devolvió `error`), `BELO_PASTE_STATE_INVALID` (el `state` no existe, venció, ya se usó o es de otra sesión). `502 BELO_PASTE_EXCHANGE_FAILED` si belo rechaza el code: el `state` ya se gastó y hay que pedir `GET /belo/connect` de nuevo. `422` si el cuerpo no es un texto |
 | `GET /belo/callback?code&state` | Redirección `303` al panel con `?belo=ok` o `?belo=error`. No usa la cookie de sesión; lo liga el `state` más una cookie propia |
 | `GET /belo/summary` | `BeloSummary`: saldos, hasta 10 movimientos y alcancías. Si la conexión caducó, devuelve `{connected: false, reauth: true}` |
-| `POST /belo/disconnect` | Borra los tokens guardados |
+| `POST /belo/disconnect` | Borra los tokens guardados **y el permiso de escritura** (si lo hay). Responde `{connected: false}`, más `write_revoked: true` si también quitó el permiso de escritura |
+| `GET /belo/write/status` | **Permiso de escritura desde la web (F-30).** `{available, linked, expired, scope, wanted, enabled}`: si la compuerta deja ofrecerlo, si ya hay un permiso, los permisos concedidos y los que se pedirían. Nunca trae tokens. 404 en la demo o sin nada encendido |
+| `GET /belo/write/connect` | `{url, mode, scope}`. Solo si pasa la compuerta (abajo); si no, `404`. Abre el consentimiento con el scope mínimo y un `state` de escritura (prefijo `w.`, 5 minutos, de un solo uso). `mode: "paste"` (`LOOPBACK_PASTE_ENABLED=1`): sin cookie, la persona pega la vuelta en `POST /belo/write/paste`. `mode: "direct"` (`=0`): fija una cookie Lax de este navegador, se navega a `url` y belo vuelve a `GET /belo/callback`, que reparte por el prefijo `w.` y deja `?belo=write_ok` o `?belo=write_error`. 502/503 como la lectura |
+| `POST /belo/write/paste` | Solo con `mode: "paste"` (en redirect, `404`). Sesión y CSRF. Cuerpo `{url}`: la dirección de la barra de belo tras aprobar. Responde `{linked: true, scope}`. Errores `400` estables: los `BELO_PASTE_*` de la lectura, `BELO_WRITE_STATE_INVALID` (el `state` no es de escritura, venció, ya se usó o es de otro espacio) y `BELO_WRITE_ACCOUNT_MISMATCH` (la cuenta de belo que aprobó no es la del vínculo de lectura, o no se pudo comprobar; no se guarda nada), `BELO_WRITE_SCOPE_REJECTED` (belo concedió de más —`pix:write`, `offline_access`…— o no concedió lo que habilita la función; no se guarda nada). `502 BELO_WRITE_EXCHANGE_FAILED` si belo rechaza el code |
+| `POST /belo/write/revoke` | Sesión y CSRF. Borra el token de escritura de Elo y responde `{linked: false, had_token, also_in_belo}`: el texto que dice cómo quitar el permiso también en belo. Su compuerta es más baja a propósito: quitar nunca queda fuera de alcance. No toca el vínculo de lectura |
 | `GET /belo/contacts?search=` | Contactos de belo (hasta 30; `search` filtra por nombre, máx. 60 caracteres): `{status, contacts: [{id, name, accounts: [{kind, type_label, masked}]}]}`. Nunca trae el número completo |
 | `GET /belo/contacts/{id}` | Un contacto con sus cuentas completas (`address`) para rellenar «Nueva persona». `Cache-Control: no-store`. 400 si el id trae caracteres fuera de `A-Za-z0-9_.:-` |
 | `GET /belo/deposit-addresses` | `{status, addresses: [{currency, network, address, memo}]}`: USDT y USDC, una por red |
@@ -221,6 +249,16 @@ Las cuatro lecturas nuevas responden siempre `200` con un `status` que la pantal
 hizo antes de pedir ese permiso: «Reconecta belo…») o `unavailable` (belo no respondió; no se guarda en
 caché). En la demo responden 404. Los montos son cadenas decimales; caché de 60 segundos por espacio.
 
+`GET /summary` agrega `saving_advice` (`null` si no hay ahorro en el mes o no hay de dónde comparar): dónde propone
+Elo poner lo ahorrado, siempre como propuesta. Trae `kind` (`goal`: la alcancía de tu meta; `best_rate`: la de mayor
+tasa entre tus alcancías en dólares; `create`: no tienes ninguna en dólares; `connect`: la cuenta propia no tiene belo conectado y solo se le invita a conectarlo, sin `vault` ni estimación), `text` (la frase ya armada, con el
+porqué, el rótulo «estimado; la tasa es variable y puede bajar» y «Elo propone; no mueve dinero»), `amount` (`Money`
+en USD), `vault` (`{name, currency, rate_pct}`, `null` en `create`; `rate_pct` es la tasa anual como cadena
+decimal, o `null` si no se pudo leer), `monthly_estimate` (`Money`, `null` si no hay tasa legible) y `data_source`.
+Si gana la alcancía de la meta y otra en dólares rinde más, `text` lo dice como dato («rinde más… pero no es la de tu meta: si prefieres rendimiento, cámbialo tú») sin cambiar la propuesta. La misma frase, sin el cierre, va dentro de la explicación de la intención de ahorro del corte
+(`explanation.text` de `GET /cuts/{id}` y `GET /feed`) y en el aviso del corte por Telegram. Con belo vinculado las
+alcancías son las reales; en la demo son las simuladas de Lucía; con una cuenta propia sin vínculo la frase es «Conecta tu belo para que te diga en qué alcancía rinde más tu ahorro.»; si belo está vinculado pero no responde o falta el permiso, no se propone nada.
+
 `YieldView` (en `GET /state` → `balances.goal.yield_month` y en `GET /summary` → `yield`) agrega, con belo
 vinculado, `data_source: "belo_real"` y `real: {status, vaults, total_month, currency, partial}`, donde `status`
 es `ok`, `no_vaults`, `missing_permission` o `unavailable` y cada alcancía trae `earned_today`,
@@ -229,6 +267,24 @@ el simulado, sin `real`. Cada `CollectionView` de un cobro real trae además `be
 belo.
 
 Cupos por espacio: `connect` 10 y `summary` 30, cada uno en ventanas de 10 minutos.
+
+### Bolsa para Elo
+
+La bolsa es una regla del plan: fijarla o quitarla firma una versión nueva (`GET /mandate` trae `rules.bag`, ausente si
+no hay). Los cambios exigen sesión y CSRF. Nada mueve dinero real: ver [seguridad](seguridad.md#la-bolsa-de-elo-topes-y-límites).
+
+| Ruta | Cuerpo | Respuesta |
+|---|---|---|
+| `GET /bag` | — | `BagView`: `configured`, `bag` (`amount`, `amount_minor`, `profile`, `frequency`, `run_at`, `start_vault`), `mode` (`simulated` en la demo, `proposal` con belo, `unlinked` sin belo), `paused`, `agent_paused`, `global_kill_switch`, `location` (dónde está la bolsa), `next_run`, `profiles` (cada perfil con su explicación), `risk_line`, `last` y `runs` (las últimas noches) |
+| `PUT /bag` | `{amount_minor ≥ 100, profile: conservative \| moderate \| aggressive, frequency?: daily \| weekly, run_at?: "HH:MM", start_vault?}` | `BagView`. 422 si el monto o el perfil no valen; 409 `NO_MANDATE` sin plan firmado |
+| `DELETE /bag` | — | `BagView` sin bolsa (firma un plan sin ella) |
+| `POST /bag/pause` | `{paused}` | `BagView`; pausa solo la bolsa |
+| `POST /demo/bag-night` | — | Solo demo (404 en otra cuenta): `{run, report, sent_to_telegram, bag}`. `report` es el texto del reporte de la mañana o `null` si no hubo mejora. 409 `BAG_BLOCKED` si Elo está detenido |
+
+Una noche (`run`) trae `mode` (`executed`: simulada en la demo; `proposed`: con belo, `awaiting_code` y `status`
+«Esperando tu código en belo»; `none`; `no_data`), `text` (la explicación completa), `amount`, `from`/`to`
+(`{name, currency, rate_pct}`), `gain_points`, `extra_monthly` (estimado), `fx_risk` y `reported`. Volver a firmar el plan
+(`POST /mandate`) sin `bag` conserva la bolsa que ya había. `POST /demo/bag-night` cuenta contra el cupo de los controles de la demo.
 
 ### Mover el ahorro a una alcancía
 
@@ -313,8 +369,10 @@ Ventana deslizante en memoria, válida con un solo worker.
 | `POST /session/firebase` | 30 por hora y por IP; cuenta también los intentos con token inválido |
 | Borrador, controles de demo | 30 cada 10 minutos por sesión |
 | Invitaciones de Telegram | 10 por hora por sesión; un espacio demo emite como máximo 10 en total |
-| Texto libre por Telegram | 10 por hora por chat |
-| `/belo/connect` y `/belo/summary` | 10 y 30 cada 10 minutos por espacio |
+| `POST /orders` | 30 cada 10 minutos por sesión |
+| Texto libre por Telegram (incluye las órdenes) | 10 por hora por chat |
+| `/belo/connect`, `/belo/paste` y `/belo/summary` | 10, 10 y 30 cada 10 minutos por espacio |
+| `/belo/write/connect`, `/belo/write/paste` y `/belo/write/revoke` | 10 cada 10 minutos por espacio, cada una |
 | `/belo/contacts`, `/belo/contacts/{id}`, `/belo/deposit-addresses`, `/belo/transactions/{id}` | 30, 60, 30 y 60 cada 10 minutos por espacio |
 | `/vault-moves`: alcancías, proponer y código | 30, 20 y 10 cada 10 minutos por espacio |
 

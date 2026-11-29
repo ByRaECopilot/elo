@@ -24,6 +24,7 @@ class Identity:
     email: str | None
     name: str | None
     sign_in_provider: str | None     # 'google.com', 'password', 'apple.com'…
+    email_verified: bool = False     # solo `True` si el token lo dice con ese valor exacto
 
 
 class IdentityVerifier(Protocol):

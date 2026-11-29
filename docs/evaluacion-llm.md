@@ -127,3 +127,43 @@ Lectura, sin maquillar:
   el texto) ni textos largos.
 - **Variación del proveedor:** DeepSeek sirvió `deepseek-flash` aunque se pidió `deepseek-chat`. Una corrida con
   otro modelo servido puede dar números distintos; vuelve a correr el script cuando cambie.
+
+
+## Órdenes por chat o voz («Paga 200 dólares a mi cuenta del BCP»)
+
+Segunda medición, sobre `interpret_order` (el mismo código de producción, con el modelo real). Una sola corrida de
+**5 órdenes** (`backend/evals/order_cases.jsonl`, `backend/evals/run_order_eval.py`), hecha el 28-nov-2026 con
+`deepseek-chat` pedido y `deepseek-flash` servido, contra una libreta fija: Graciela (mamá), Tomás (hermano), la cuenta
+del BCP y Carlos (primo, sin confirmar). Mide el resultado FINAL, o sea lo que queda después de la defensa de código
+(el monto tiene que estar en lo que la persona escribió, la moneda la dice el texto y el destino es solo uno
+registrado).
+
+| Caso | Texto | Esperado | Salió |
+|---|---|---|---|
+| o01 | «Mándale 50 dólares a Graciela para remedios» | armada: Graciela, USD 50 | **igual** (0,82 s) |
+| o02 | «Paga 200 dólares a mi cuenta del BCP» | armada: cuenta BCP, USD 200 | **igual** (1,19 s) |
+| o03 | «Mándale 90 mil pesos a mi mamá» | armada: Graciela, ARS 90.000 | **igual** (0,71 s) |
+| o04 | «Paga 100 dólares a mi primo Pedro» | cuenta nueva (Pedro no está registrado) | **MAL**: la resolvió a Carlos (0,94 s) |
+| o05 | «Págale a mi mamá lo de la luz» | pregunta el monto | **igual** (0,86 s) |
+
+**Resultado: 4 de 5.** Latencia de la llamada: 0,71 a 1,19 s.
+
+Lectura, sin maquillar:
+
+- **o04 fue un fallo real de la defensa, no del modelo.** El modelo leyó bien («mi primo Pedro», monto 100), pero el
+  código resolvía el destino por parentesco y «primo» coincide con Carlos, que sí está registrado. Nada sale a una
+  cuenta no registrada (Carlos no estaba confirmado y habría quedado «todavía no confirmó su palabra secreta»), pero
+  la orden «a Pedro» no puede terminar en la tarjeta de otra persona. Ahora, si el parentesco viene con un nombre propio
+  que ese destino no tiene (en lo que dijo el modelo o justo después del parentesco en el texto), la orden se trata como
+  cuenta nueva. El arreglo se probó con el modelo falso (`test_un_parentesco_con_otro_nombre_no_es_la_cuenta_registrada`);
+  el 4 de 5 de la tabla es la corrida completa. Después se repitió **solo o04** con el modelo real (el mismo texto,
+  `--only o04`): el modelo devolvió el mismo destino «mi primo Pedro» y el código lo trató como cuenta nueva
+  (`new_account`), como se esperaba (1,17 s). Con ese caso corregido son 5 de 5, pero repetido a propósito después de
+  arreglarlo: el 4 de 5 sigue siendo lo que midió la corrida limpia.
+- **El modelo no inventó nada en estos 5.** En o05 devolvió propósito y ningún monto, y el código no tuvo nada que
+  descartar. Que el modelo caiga en una inyección sí está probado, pero con un modelo falso que obedece
+  (`backend/tests/test_ordenes_agente.py`): cuenta nueva (una orden con número de cuenta, usuario o correo ni siquiera llega al
+  modelo), monto no dicho aunque el modelo lo invente, destino ambiguo, texto pegado de un tercero y cierre de la
+  etiqueta.
+- **Tamaño y sesgo:** 5 casos escritos por quien construyó la defensa, una corrida. Dice que el camino común
+  funciona; no mide órdenes largas, otros idiomas ni nombres parecidos entre sí.

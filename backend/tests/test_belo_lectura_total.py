@@ -390,3 +390,17 @@ async def test_los_cobros_reales_exponen_el_id_de_belo_y_los_simulados_no(c):
     real = p.collection_json({**base, "provider": "mcp", "provider_ref": "t1"}, "America/Lima")
     sim = p.collection_json({**base, "provider": "simulated", "provider_ref": "sim-1"}, "America/Lima")
     assert real["belo_ref"] == "t1" and "belo_ref" not in sim
+
+
+def test_un_vinculo_vencido_en_contactos_responde_200_reauth_para_que_el_onboarding_siga(web, monkeypatch):
+    from apoyo.belo.mcp_link import ReauthRequired
+    from apoyo.belo.real import RealBelo
+    client, _ = web
+    api = connected(client)
+
+    async def expired(self, space_id, term):
+        raise ReauthRequired("token vencido")
+
+    monkeypatch.setattr(RealBelo, "contacts", expired)
+    r = api.get("/belo/contacts")
+    assert (r.status_code, r.json()) == (200, {"status": "reauth"})

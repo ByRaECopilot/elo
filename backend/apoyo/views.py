@@ -84,6 +84,10 @@ class AppViews:
         state = {"approved": "approved", "rejected": "rejected", "expired": "expired"}.get(decision, "open")
         return ApprovalNotice(approval_id, state, data["explanation"]["text"])
 
+    async def intent_text(self, space_id: str, intent_id: str) -> str:
+        """La frase de una intención en su estado actual (la misma que ve la persona en Actividad)."""
+        return (await Presenter(self.c).intents_json([intent_id], space_id))[0]["explanation"]["text"]
+
     # ------------------------------------------------------------------ verificación
     def _destination(self, space_id: str, destination_id: str):
         row = self.c.ledger.destination(destination_id)

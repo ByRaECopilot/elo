@@ -22,9 +22,14 @@ from .third_party import split_third_party
 from .untrusted import wrap_untrusted
 
 
-def choose_option(menu: PlanMenu) -> Choice:
+def choose_option(menu: PlanMenu, mode: str | None = None) -> Choice:
+    """`mode` es el recorte que la persona firmó en su plan (`shortfall_mode`); sin él, o si el menú no lo trae, la opción segura.
+    Nunca decide el modelo: es una opción ya calculada por el planificador."""
     if len(menu.options) == 1:
         return Choice(menu.options[0].option_key, "single_option", "AS_MANDATED")
+    signed = next((o for o in menu.options if o.option_key == mode), None)
+    if signed is not None:
+        return Choice(signed.option_key, "safe_default", "SUPPORT_TRIMMED", trim_reason=signed.trim_reason)
     safe = next((o for o in menu.options if o.is_safe_default), None)
     if safe is None:
         raise ValueError("el menú con varias opciones debe traer una opción segura")

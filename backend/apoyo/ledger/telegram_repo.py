@@ -18,6 +18,10 @@ if TYPE_CHECKING:
 
 INVITE_TTL = timedelta(hours=72)
 
+# Un vínculo «de baja»: el más nuevo del dueño con este chat (Telegram nunca emite el id 0) deja al espacio sin vínculo
+# vigente sin borrar ni editar nada. Quien lee el vínculo de la dueña lo ve como «no hay».
+UNLINKED_CHAT = 0
+
 # Vigente: el más nuevo por (espacio, rol) o por (espacio, beneficiario). El desempate es el orden de inserción.
 _CURRENT = (
     "NOT EXISTS (SELECT 1 FROM telegram_links n WHERE n.space_id=l.space_id AND n.role=l.role "
@@ -74,7 +78,25 @@ class TelegramRepo:
 
     def owner_link(self, space_id: str) -> sqlite3.Row | None:
         return self._l._one(
-            f"SELECT l.* FROM telegram_links l WHERE l.space_id=? AND l.role='owner' AND {_CURRENT}", space_id)
+            f"SELECT l.* FROM telegram_links l WHERE l.space_id=? AND l.role='owner' AND l.chat_id<>{UNLINKED_CHAT} "
+            f"AND {_CURRENT}", space_id)
+
+    def unlink_owner(self, *, space_id: str, session_id: str, now: datetime) -> bool:
+        """Desvincula el chat de la dueña de ESE espacio. Append-only: agrega una invitación y un vínculo de baja que
+        pasan a ser los vigentes; el historial (avisos, decisiones) queda intacto. False si no había vínculo."""
+        with self._l.tx():
+            if self.owner_link(space_id) is None:
+                return False
+            invite_id = uuid.uuid4().hex
+            self._l.conn.execute(
+                "INSERT INTO telegram_invites(id,space_id,role,beneficiary_id,token_hash,created_session_id,created_at,"
+                "expires_at) VALUES(?,?,'owner',NULL,?,?,?,?)",
+                (invite_id, space_id, _hash(secrets.token_urlsafe(24)), session_id, iso(now), iso(now)))
+            self._l.conn.execute(
+                "INSERT INTO telegram_links(id,space_id,role,beneficiary_id,invite_id,telegram_user_id,chat_id,"
+                "linked_at) VALUES(?,?,'owner',NULL,?,0,?,?)",
+                (uuid.uuid4().hex, space_id, invite_id, UNLINKED_CHAT, iso(now)))
+        return True
 
     def beneficiary_link(self, space_id: str, beneficiary_id: str) -> sqlite3.Row | None:
         return self._l._one(

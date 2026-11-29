@@ -40,9 +40,19 @@ HELP = (
     "un detalle a un pago, respóndeme su aviso.\n"
     "Para cambiar tu plan, escríbemelo con tus palabras: te dejo un borrador en el panel y lo firmas tú allá."
 )
+ACCEPTANCE_NEEDED = ("Esta transferencia mueve dinero real. Para enviar, responde al mensaje de la aprobación escribiendo "
+                     "exactamente:\n{phrase}")
+ACCEPTANCE_MISMATCH = ("No coincide con lo que debes escribir, así que no moví nada. Responde al mensaje de la aprobación "
+                       "escribiendo exactamente:\n{phrase}")
+ACCEPTANCE_NOT_REPLY = "Para aceptar, responde directamente al mensaje de la aprobación (no lo escribas suelto)."
 APPROVE_LABEL = "Aprobar"
 REJECT_LABEL = "No enviar"
 MAX_SECRET_LEN = 64
+
+
+def looks_like_acceptance(text: str) -> bool:
+    """¿Parece la aceptación escrita de una transferencia («Acepto transferir…»)? Suelta, sin responder a la aprobación, no vale."""
+    return " ".join(text.split()).casefold().startswith("acepto transferir")
 
 
 def could_be_secret_word(text: str) -> bool:

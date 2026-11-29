@@ -15,12 +15,15 @@ from typing import Any, Literal, Protocol
 
 from fastapi import Request, Response
 
+from apoyo.account import AccountEraser
 from apoyo.auth import IdentityVerifier
 from apoyo.auth.revocations import SessionRevocations
-from apoyo.belo import BeloReader, DemoControls, RealBelo
+from apoyo.assistant import AssistantService
+from apoyo.bag import BagService
+from apoyo.belo import BeloReader, DemoControls, ProposalStore, RealBelo
 from apoyo.belo.mcp_link import BeloLink
 from apoyo.config import Settings
-from apoyo.domain import parse_iso
+from apoyo.domain import CapabilitySet, WalletCapabilities, capabilities_of, parse_iso
 from apoyo.domain.ports import (
     ApprovalDecider,
     InviteIssuer,
@@ -28,14 +31,19 @@ from apoyo.domain.ports import (
     NullInviteIssuer,
     NullNotifier,
     NullVerifier,
+    OrderDesk,
+    TransferDesk,
     Verifier,
+    WriteAccess,
 )
 from apoyo.expenses import ExpenseService
 from apoyo.guardian import Guardian
 from apoyo.ledger import Ledger, sha256
 from apoyo.pipeline import Pipeline
 from apoyo.scheduler.activity import SessionActivity
+from apoyo.onboarding.store import OnboardingStore
 from apoyo.shortfall import ShortfallService
+from apoyo.twin import TwinReader
 from apoyo.prices import PriceFeed
 from apoyo.vault_contract import VaultMovesPort
 from apoyo.verification import VerificationService
@@ -107,10 +115,35 @@ class Container:
     vault_moves: VaultMovesPort | None = None       # None = mover dinero real apagado (VAULT_MOVES_ENABLED)
     belo_link: BeloLink | None = None               # None = conexión con belo apagada (sin BELO_TOKEN_KEY)
     real: RealBelo | None = None                    # datos reales de belo (solo con el vínculo configurado)
+    orders: OrderDesk | None = None                 # órdenes por chat o voz (None = apagadas)
+    transfers: TransferDesk | None = None           # transferencias reales por belo (None = ORDERS_TRANSFER_ENABLED=0)
+    write_access: WriteAccess | None = None         # permiso de escritura de belo desde la web (None = nada encendido)
     shortfall: ShortfallService | None = None       # aviso de faltante antes de un pago (None = sin avisos)
+    onboarding: OnboardingStore | None = None       # borrador del plan antes de firmar (None = sin onboarding)
+    bag: BagService | None = None                   # la bolsa de Elo: el agente nocturno (None = no compuesto)
+    twin: TwinReader | None = None                  # lectura de Twin (costo del cambio y rendimiento del vault); None = apagada
     auth_lock: asyncio.Lock = field(default_factory=asyncio.Lock)   # alta de espacios propios, de a uno
     activity: SessionActivity = field(default_factory=SessionActivity)   # qué espacios demo se usan (alimenta al scheduler)
     revocations: SessionRevocations = field(default_factory=SessionRevocations)   # sesiones cerradas o reemplazadas
+    proposals: ProposalStore | None = None          # dónde quedan las propuestas de un corte sin `transfer`
+    account: AccountEraser | None = None            # borrado de cuenta (None = no compuesto)
+    assistant: AssistantService | None = None      # «Asistente activo»: el interruptor por espacio (None = no compuesto)
+
+    def capabilities(self, space_id: str) -> CapabilitySet:
+        """Lo que la billetera de este espacio puede hacer hoy: lo que declara el lector (según sus permisos) más
+        `write_vault_deposit` cuando hay vínculo de escritura vigente. Es la única pregunta que las funciones hacen."""
+        caps = capabilities_of(self.reader, space_id)
+        space = self.ledger.space(space_id)
+        if self.vault_moves is not None and space is not None and self.vault_moves.can_write_deposit(space_id, space["kind"]):
+            caps = caps | {WalletCapabilities.WRITE_VAULT_DEPOSIT}
+        return caps
+
+    def capabilities_on_connect(self, space_id: str) -> CapabilitySet:
+        """Lecturas que la billetera de este espacio ofrece pero que sus permisos actuales no cubren."""
+        space = self.ledger.space(space_id)
+        if self.real is None or space is None or space["kind"] != "owner":
+            return frozenset()
+        return self.real.capabilities_on_connect(space_id) - self.capabilities(space_id)
 
     @property
     def cookie_name(self) -> str:

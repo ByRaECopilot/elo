@@ -35,6 +35,27 @@ def limits_from(settings: Settings) -> Limits:
                   monthly_cap_minor=settings.vault_monthly_cap_minor)
 
 
+def build_write_link(settings: Settings, clock: Callable[[], datetime]) -> WriteLink | None:
+    """El vínculo de escritura (token cifrado importado con `import-write`), sin encender los movimientos a alcancías: lo
+    comparten las órdenes con transferencia real. None si no hay llave válida."""
+    cipher = WriteTokenCipher.build(settings.belo_write_token_key)
+    if cipher is None:
+        return None
+    parent = os.path.dirname(settings.belo_moves_db_path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    return WriteLink(MovesStore(settings.belo_moves_db_path), cipher, clock)
+
+
+def build_write_access(settings: Settings, write_link: WriteLink | None, clock: Callable[[], datetime]):
+    """El permiso de escritura desde la web. None si no hay vínculo de escritura o no hay nada encendido."""
+    if write_link is None or not (settings.orders_transfer_enabled or settings.orders_swap_enabled):
+        return None
+    from .access import WriteLinkAccess
+
+    return WriteLinkAccess(write_link, settings, clock)
+
+
 def build_vault_moves(settings: Settings, ledger, clock: Callable[[], datetime], belo_link=None, *,
                       writer: VaultWriter | None = None, session_factory: SessionFactory | None = None,
                       balances: BalanceSource | None = None) -> VaultMoveService | None:

@@ -6,6 +6,7 @@ import { useSecondsLeft } from "../components/Countdown";
 import { EmptyState, ErrorState, Notice } from "../components/feedback";
 import { GuideStrip } from "../components/Narrator";
 import { PageHeader, Screen } from "../components/Shell";
+import { BagHistory } from "../components/Bag";
 import { VaultMoveCard } from "../components/VaultMoveCard";
 import { mmss } from "../lib/format";
 import { useReducedMotion } from "../lib/useReducedMotion";
@@ -58,7 +59,9 @@ export function ActivityScreen() {
     const out: Row[] = [];
     const byId = new Map(intents.map((i) => [i.id, i]));
     // Un OK abierto de un corte anterior no puede quedar fuera de la vista.
-    for (const i of intents) if (i.status === "pending_approval" && i.cut_run_id !== plan?.id) out.push({ key: i.id, intent: i });
+    // Una orden tuya («Paga…») no es parte de ningún corte: queda en la lista con su desenlace, no solo mientras espera OK.
+    for (const i of intents)
+      if (i.cut_run_id !== plan?.id && (i.status === "pending_approval" || i.order)) out.push({ key: i.id, intent: i });
     if (plan) {
       const ordered = plan.intents.map((i) => byId.get(i.id) ?? i);
       const savingsIdx = ordered.findIndex((i) => i.kind === "savings_conversion");
@@ -165,6 +168,8 @@ export function ActivityScreen() {
       {plan && <CutHeader cut={plan} fresh={cutFresh} shown={shown} bufferShown={bufferShown} onCollection={(c) => setTxRef(c.belo_ref ?? null)} />}
 
       <VaultMoveCard />
+
+      <BagHistory />
 
       <div aria-live="polite" className="space-y-3">
         {rows.map((r) => {

@@ -20,7 +20,9 @@ cada movimiento de dinero. Todo lo que mueve plata queda en un registro que solo
 | [seguridad.md](seguridad.md) | Guardián de tres estados, topes, kill switch, palabra secreta, OAuth con belo, guardas de la escritura en belo, rate limit |
 | [pentest.md](pentest.md) | Prueba de seguridad ofensiva: alcance, método, hallazgos por gravedad con su estado y lo que resistió |
 | [evaluacion-llm.md](evaluacion-llm.md) | Cuánto acierta el modelo al leer un plan, con casos reales, y cómo se mide |
-| [integracion-belo-mcp.md](integracion-belo-mcp.md) | Cómo se conecta Elo con belo: lectura real, modo propuesta, mover el ahorro a una alcancía (apagado), vínculo por operador y el código por correo |
+| [twin-stablecoins.md](twin-stablecoins.md) | Lectura de solo referencia de las Twin Stablecoins en Arbitrum: costo del cambio y rendimiento del vault; pools y vaults de terceros |
+| [integracion-belo-mcp.md](integracion-belo-mcp.md) | Cómo se conecta Elo con belo: lectura real, modo propuesta, órdenes con transferencia belo→belo (apagadas), mover el ahorro a una alcancía (apagado), vínculo por operador y descubrimiento de herramientas |
+| [belo-mcp-tools.json](belo-mcp-tools.json) | Las 18 herramientas del MCP de belo (7 de escritura) con su esquema y su hash, descubiertas con el dueño el 28-nov |
 | [feedback-mcp-belo.md](feedback-mcp-belo.md) | Feedback para belo sobre el MCP: lo que funcionó y lo que más nos frenó al integrarlo |
 | [desarrollo-local.md](desarrollo-local.md) | Levantar backend y frontend, correr los tests y el stack completo con Docker |
 | [despliegue.md](despliegue.md) | Variables de entorno, Docker + Caddy, respaldo y reversión |
@@ -43,7 +45,7 @@ cada movimiento de dinero. Todo lo que mueve plata queda en un registro que solo
 - La lectura real de belo (saldos, movimientos y alcancías) funciona y está verificada.
 - Mover el ahorro a una alcancía propia **está construido pero apagado por defecto y no se probó contra
   belo real**: lo cubren tests con un adaptador falso. Cada operación exige tu aprobación en la web y el
-  código que belo envía por correo; ver [integracion-belo-mcp.md](integracion-belo-mcp.md).
+  aprobación en la app de belo; ver [integracion-belo-mcp.md](integracion-belo-mcp.md).
 - Los límites de frecuencia y los bloqueos por espacio viven en memoria del proceso, así que el backend
   corre con **un solo worker**. Es una restricción consciente, explicada en [decisiones.md](decisiones.md).
 

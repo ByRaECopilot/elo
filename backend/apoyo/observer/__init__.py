@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 
 from apoyo.belo import BeloReader, RealBelo
 from apoyo.config import Settings
-from apoyo.domain import business_month, month_bounds_utc, parse_iso
+from apoyo.domain import WalletCapabilities, business_month, capabilities_of, month_bounds_utc, parse_iso
 from apoyo.ledger import Ledger
 
 _EPOCH = datetime(2000, 1, 1).astimezone()
@@ -36,6 +36,8 @@ class Observer:
         `fresh` salta la caché de lectura de belo (antes de cada corte)."""
         if self.is_real(space_id):
             return await self._sync_real(space_id, fresh)
+        if WalletCapabilities.READ_TRANSACTIONS not in capabilities_of(self.reader, space_id):
+            return 0                    # una billetera que no declara leer movimientos no se consulta
         last = self.ledger.last_occurred_at(space_id)
         since = (last - timedelta(minutes=10)) if last else _EPOCH
         movements = await self.reader.list_movements(space_id, since)

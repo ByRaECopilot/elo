@@ -17,7 +17,8 @@ export default defineConfig({
         short_name: "Elo",
         description: "Elo es el agente que administra tu belo: junta lo que cobras, propone cómo repartirlo y tú decides.",
         lang: "es",
-        start_url: "/",
+        // La app instalada abre directo en el panel: la landing es para quien llega por la web.
+        start_url: "/#/panel",
         scope: "/",
         display: "standalone",
         orientation: "portrait",

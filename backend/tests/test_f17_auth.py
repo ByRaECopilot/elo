@@ -174,13 +174,14 @@ class FakeIdentity:
         if self.down:
             raise AuthUnavailable("caído")
         parts = id_token.split(":")
-        if parts[0] != "ok" or len(parts) != 4:
+        if parts[0] != "ok" or len(parts) not in (4, 5):
             raise InvalidToken("falso")
-        return Identity(parts[1], parts[3] or None, parts[2] or None, "google.com")
+        verified = not (len(parts) == 5 and parts[4] == "sin-verificar")
+        return Identity(parts[1], parts[3] or None, parts[2] or None, "google.com", verified)
 
 
-def tok(uid="uid-lucia", name="Lu Mora", email="lu@example.com"):
-    return f"ok:{uid}:{name}:{email}"
+def tok(uid="uid-lucia", name="Lu Mora", email="lu@example.com", verified=True):
+    return f"ok:{uid}:{name}:{email}" + ("" if verified else ":sin-verificar")
 
 
 @pytest.fixture
@@ -393,3 +394,9 @@ def test_el_espacio_vacio_arma_su_plan_registrando_sus_propias_cuentas(web):
     signed = api.post("/mandate", {"base_version": 0, "rules": rules, "acknowledged_warnings": []})
     assert signed.status_code == 200, signed.text
     assert api.get("/state").json()["mandate_version"] == 1
+
+
+async def test_email_verified_solo_es_verdadero_si_el_token_lo_dice_con_true():
+    assert (await verifier().verify(make_token(email_verified=True))).email_verified is True
+    for over in (False, "true", 1, None):
+        assert (await verifier().verify(make_token(email_verified=over))).email_verified is False

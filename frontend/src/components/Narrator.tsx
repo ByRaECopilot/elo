@@ -1,8 +1,11 @@
-import { Banknote, CreditCard, Hourglass, RotateCcw, Scissors, Users } from "lucide-react";
+import { Banknote, CreditCard, Hourglass, Moon, RotateCcw, Scissors, Send, Users } from "lucide-react";
 import { useStore } from "../store/AppStore";
 import { Button } from "./Button";
 import { useAuth } from "../auth/AuthContext";
+import { ORDER_EXAMPLE, orderPrep } from "../lib/orders";
 import { useDemoActions } from "./Shell";
+import { useRouter } from "../router";
+import { isDemoSession } from "../lib/simulation";
 
 /** Guion de la demo: cobros → corte → pagos solos → tu OK. */
 export const STEPS = [
@@ -25,6 +28,8 @@ export function useGuideStep(): number {
 /** Móvil: tira de 4 puntos con la etiqueta del paso actual. */
 export function GuideStrip() {
   const step = useGuideStep();
+  const { kind } = useAuth();
+  if (!isDemoSession(kind)) return null;
   return (
     <nav aria-label="Pasos de la demo" className="mb-4">
       <ol className="flex items-center gap-1.5">
@@ -41,21 +46,57 @@ export function GuideStrip() {
         ))}
       </ol>
       <p className="mt-2 t-caption text-muted">
-        {step === 0 ? "Simula un cobro y un corte desde el Panel." : `${step} · ${STEPS[step - 1].label}`}
+        {step === 0 ? "Simula un cobro y un corte desde la pestaña Simulación." : `${step} · ${STEPS[step - 1].label}`}
       </p>
     </nav>
   );
 }
 
-/** Tarjeta del Panel: el guion en 4 pasos y los controles de la demo (cobros, corte y reinicio). */
+/** Tarjeta de la pestaña Simulación: el guion en 4 pasos y los controles de la demo (cobros, corte y reinicio). */
 export function DemoGuide() {
   const step = useGuideStep();
-  const { collecting, collect, schedulingCut, scheduleCut, revealing, period, cardPurchasing, cardPurchase, lateCollecting, lateCollection } =
-    useStore();
+  const {
+    app,
+    collecting,
+    collect,
+    schedulingCut,
+    scheduleCut,
+    revealing,
+    period,
+    cardPurchasing,
+    cardPurchase,
+    lateCollecting,
+    lateCollection,
+    setOrderDraft,
+    ordering,
+    bag,
+    bagNighting,
+    bagNight,
+  } = useStore();
   const { requestRestart } = useDemoActions();
   const { kind } = useAuth();
+  const { go } = useRouter();
   const cutScheduled = period?.next_cut?.trigger === "demo";
   const busy = revealing || schedulingCut;
+  /** «Probar una orden»: precarga la orden en «Pídele algo a Elo». En la demo deja antes el estado listo: sin un corte con
+   * cobros repartidos el tope de apoyo del mes vale 0 y el guardián frenaría la orden, así que entran los cobros de la guía y
+   * se simula el corte (Elo reparte y te lleva a Actividad; vuelve al Panel y pide la orden). */
+  const tryOrder = async () => {
+    setOrderDraft(ORDER_EXAMPLE);
+    const prep = orderPrep(app);
+    if (!prep.ready && app?.data_source !== "belo_real") {
+      for (const payer of prep.payers) await collect(payer);
+      await scheduleCut(10);
+      return;
+    }
+    // La caja de la orden vive en el Panel: desde la pestaña Simulación se va allá y se enfoca al montar.
+    go("/panel");
+    setTimeout(() => {
+      const box = document.getElementById("order-text");
+      box?.scrollIntoView({ block: "center", behavior: "smooth" });
+      box?.focus({ preventScroll: true });
+    }, 50);
+  };
   return (
     <section aria-label="Guion de la demo" className="rounded-lg border border-border bg-surface p-4 shadow-card">
       <h2 className="t-h3">Prueba a Elo en un minuto</h2>
@@ -141,6 +182,17 @@ export function DemoGuide() {
       <Button
         compact
         className="mt-2"
+        icon={<Send size={16} aria-hidden />}
+        loading={collecting !== null || schedulingCut}
+        loadingText="Preparando…"
+        disabled={collecting !== null || busy || ordering}
+        onClick={() => void tryOrder()}
+      >
+        Probar una orden
+      </Button>
+      <Button
+        compact
+        className="mt-2"
         icon={<Hourglass size={16} aria-hidden />}
         loading={lateCollecting}
         loadingText="Atrasando…"
@@ -149,6 +201,19 @@ export function DemoGuide() {
       >
         Simular cobro atrasado
       </Button>
+      {bag?.mode === "simulated" && (
+        <Button
+          compact
+          className="mt-2"
+          icon={<Moon size={16} aria-hidden />}
+          loading={bagNighting}
+          loadingText="Corriendo la noche…"
+          disabled={bagNighting}
+          onClick={() => void bagNight()}
+        >
+          Simular noche de Elo
+        </Button>
+      )}
       {kind !== "owner" && (
         <Button variant="ghost" compact className="mt-2" icon={<RotateCcw size={16} aria-hidden />} onClick={requestRestart}>
           Reiniciar demo

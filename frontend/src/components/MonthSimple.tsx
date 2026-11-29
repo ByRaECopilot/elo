@@ -18,15 +18,22 @@ export function MonthSimple({ month, title = "Tu mes, en simple" }: { month: Mon
       {month.proposal_mode && <p className="mt-1 t-caption text-muted">{PROPOSAL_NOTE}</p>}
       <ul className="mt-3 divide-y divide-border">
         {month.lines.map((l) => (
-          <li key={l.key} className="flex items-baseline justify-between gap-3 py-2 t-body">
-            <span className="sr-only">{spoken(l.label, `${l.sign === "+" ? "más" : "menos"} ${l.amount.display}`)}</span>
-            <span aria-hidden className="min-w-0">
-              {l.label}
-            </span>
-            <span aria-hidden className="money shrink-0 font-semibold">
-              <span className="mr-1.5 text-muted">{l.sign === "+" ? "+" : "−"}</span>
-              {l.amount.display}
-            </span>
+          <li key={l.key} className="py-2 t-body">
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="sr-only">{spoken(l.label, `${l.sign === "+" ? "más" : "menos"} ${l.amount.display}`)}</span>
+              <span aria-hidden className="min-w-0">
+                {l.label}
+              </span>
+              <span aria-hidden className="money shrink-0 font-semibold">
+                <span className="mr-1.5 text-muted">{l.sign === "+" ? "+" : "−"}</span>
+                {l.amount.display}
+              </span>
+            </div>
+            {l.key === "saved" && month.saving_advice && (
+              <p className="mt-1 t-small text-muted" data-testid="saving-advice">
+                {month.saving_advice.text}
+              </p>
+            )}
           </li>
         ))}
       </ul>

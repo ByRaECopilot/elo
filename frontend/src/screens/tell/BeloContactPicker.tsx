@@ -5,6 +5,7 @@ import type { BeloContact, BeloContactAccount, BeloReadStatus } from "../../api/
 import { useAuth } from "../../auth/AuthContext";
 import { Button } from "../../components/Button";
 import { ReconnectBelo } from "../../components/ReconnectBelo";
+import { useCapabilities } from "../../lib/useCapabilities";
 
 export const CONTACTS_PERMISSION_MESSAGE = "Reconecta belo para ver tus contactos.";
 const SEARCH_DELAY_MS = 350;
@@ -21,6 +22,7 @@ const accountLine = (a: BeloContactAccount) => `${a.type_label}${a.masked ? ` ·
  */
 export function BeloContactPicker({ fill, hasName }: { fill: Fill; hasName: boolean }) {
   const { kind } = useAuth();
+  const { canOrOnConnect } = useCapabilities();
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [list, setList] = useState<List>({ kind: "loading" });
@@ -46,7 +48,7 @@ export function BeloContactPicker({ fill, hasName }: { fill: Fill; hasName: bool
     };
   }, [open, search]);
 
-  if (kind !== "owner") return null;
+  if (kind !== "owner" || !canOrOnConnect("read_contacts")) return null;
 
   function apply(c: BeloContact, a: BeloContactAccount) {
     fill({ kind: a.kind, address: a.address ?? "", ...(hasName ? {} : { display_name: c.name }) });

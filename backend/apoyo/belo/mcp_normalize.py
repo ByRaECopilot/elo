@@ -284,6 +284,26 @@ def contact(payload: Any) -> dict | None:
     return {"id": ident, "name": _name_of(item, "Contacto"), "accounts": _accounts(item, full=True)}
 
 
+_BELOTAG_RE = re.compile(r"^@?[\w.\-]{1,60}$")
+
+
+def own_belotag(payload: Any) -> str | None:
+    """El belotag de la propia cuenta, de la libreta: el contacto `tier: self` con una dirección de tipo BELOTAG. None si
+    la forma no lo trae o no es un belotag razonable (la pantalla entonces no muestra nada)."""
+    for item in _records(payload):
+        if str(item.get("tier") or "").strip().lower() != "self":
+            continue
+        raw = _first(item, ("addresses", "accounts"))
+        for a in (raw if isinstance(raw, list) else []):
+            if not isinstance(a, dict) or re.sub(r"[^A-Z]", "", str(_first(a, ("addressType", "type", "kind")) or "").upper()) != "BELOTAG":
+                continue
+            value = _first(a, _ADDRESS_KEYS)
+            text = str(value).strip() if isinstance(value, (str, int)) else ""
+            if _BELOTAG_RE.match(text):
+                return text
+    return None
+
+
 def deposit_addresses(payload: Any, default_currency: str | None = None) -> list[dict]:
     """Direcciones para recibir: una por moneda y red. Acepta una lista plana o una moneda con sus redes dentro."""
     out: list[dict] = []

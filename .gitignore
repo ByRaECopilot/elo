@@ -13,3 +13,7 @@ data/
 *.sqlite3
 *.log
 .pytest_cache/
+
+# Maquinaria de agentes: nunca va al repo público
+.claude/
+.agent-memory/

@@ -66,9 +66,10 @@ def evaluate(
         and (intent.obligation_key, intent.obligation_month) in state.covered_obligations
     ):
         hit(t.OBLIGATION_ALREADY_COVERED)
-    if third and debit > mandate.per_move_cap_minor:
+    if (third or intent.is_order) and debit > mandate.per_move_cap_minor:
         hit(t.OVER_PER_MOVE_CAP)
-    # el tope mensual es del apoyo familiar: lo que se le debe a un colaborador por su trabajo no lo gasta (ni lo recorta)
+    # el tope mensual es del apoyo familiar: lo que se le debe a un colaborador por su trabajo no lo gasta (ni lo recorta);
+    # un pedido de la persona sí lo gasta y lo respeta
     if third and not intent.is_team and             state.committed_third_party + debit > floor_bps(state.income_month, mandate.support_cap_income_bps):
         hit(t.OVER_MONTHLY_SUPPORT_CAP)
     if state.balance is None:
@@ -83,6 +84,8 @@ def evaluate(
         hit(t.FX_QUOTE_UNAVAILABLE)
     if third and debit > mandate.approval_threshold_minor:
         hit(t.NEEDS_APPROVAL_ABOVE_THRESHOLD, "needs_approval")
+    if intent.is_order:
+        hit(t.NEEDS_APPROVAL_ORDER, "needs_approval")      # un pedido ad hoc pide OK aunque esté bajo el umbral
 
     approved = (
         stage == "pre_execution"

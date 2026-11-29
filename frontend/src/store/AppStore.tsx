@@ -1,8 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, ApiError } from "../api";
 import { onDemoSessionLost } from "../api/http";
+import type { Api } from "../api/api";
 import type {
   AppState,
+  BagView,
   CollectionView,
   CutRun,
   DemoPayer,
@@ -11,10 +13,12 @@ import type {
   Intent,
   MandateView,
   MonthInSimple,
+  OrderReply,
   PeriodView,
 } from "../api/types";
 import { useToast } from "../components/Toast";
 import { useReducedMotion } from "../lib/useReducedMotion";
+import { refreshPlanWith } from "../lib/planRefresh";
 import { revealTiming } from "../lib/revealTiming";
 import { useRouter } from "../router";
 
@@ -40,6 +44,16 @@ type Store = {
   /** Lo pagado con belo este mes, con su categoría (null si no se pudo leer). */
   expenses: ExpensesView | null;
   mandate: MandateView | null;
+  /** «Bolsa para Elo»: lo fijado y lo que hizo cada noche (null si no se pudo leer o la cuenta no la ofrece). */
+  bag: BagView | null;
+  bagNighting: boolean;
+  /** Demo: corre la noche de Elo en el acto. */
+  bagNight: () => Promise<void>;
+  /** Fija la bolsa (firma una versión del plan). Devuelve si quedó guardada. */
+  saveBag: (rule: Parameters<Api["saveBag"]>[0]) => Promise<boolean>;
+  removeBag: () => Promise<boolean>;
+  setBagPaused: (paused: boolean) => Promise<void>;
+  refreshBag: () => Promise<void>;
   /** Cronológico (el feed del servidor viene del más nuevo al más viejo). */
   intents: Intent[];
   /** Último corte con detalle (cobros base, reserva e intenciones en orden de ejecución). */
@@ -61,6 +75,14 @@ type Store = {
   schedulingCut: boolean;
   cardPurchasing: boolean;
   lateCollecting: boolean;
+  /** «Pídele algo a Elo»: el texto de la caja vive aquí para que la guía de la demo pueda precargarlo. */
+  orderDraft: string;
+  setOrderDraft: (text: string) => void;
+  ordering: boolean;
+  /** La última respuesta de Elo a una orden (null si no hay o ya se descartó). */
+  orderReply: OrderReply | null;
+  placeOrder: (text: string) => Promise<void>;
+  dismissOrder: () => void;
   collect: (payer: DemoPayer) => Promise<void>;
   cardPurchase: () => Promise<void>;
   /** Demo: el cobro esperado pasa a llegar unos días después del próximo pago, y Elo avisa del faltante. */
@@ -69,10 +91,12 @@ type Store = {
   labelExpense: (id: string, body: { category?: ExpenseCategory; note?: string | null }) => Promise<boolean>;
   scheduleCut: (seconds: number) => Promise<void>;
   restart: () => Promise<void>;
-  decide: (i: Intent, d: "approve" | "reject") => Promise<void>;
+  decide: (i: Intent, d: "approve" | "reject", acceptance?: string) => Promise<void>;
   setPaused: (paused: boolean) => Promise<void>;
   refreshAll: () => Promise<void>;
   refreshMandate: () => Promise<void>;
+  /** Tras firmar o cambiar el plan: todo lo que el Panel pinta depende de él (cortes, meta del mes, avance), no solo el plan. */
+  refreshPlan: () => Promise<void>;
   refreshState: () => Promise<void>;
   refreshFeed: () => Promise<void>;
   refreshPeriod: () => Promise<void>;
@@ -106,6 +130,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [month, setMonth] = useState<MonthInSimple | null>(null);
   const [expenses, setExpenses] = useState<ExpensesView | null>(null);
   const [mandate, setMandate] = useState<MandateView | null>(null);
+  const [bag, setBag] = useState<BagView | null>(null);
+  const [bagNighting, setBagNighting] = useState(false);
   const [intents, setIntents] = useState<Intent[]>([]);
   const [cut, setCut] = useState<CutRun | null>(null);
   const [cutFresh, setCutFresh] = useState(false);
@@ -117,6 +143,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [schedulingCut, setSchedulingCut] = useState(false);
   const [cardPurchasing, setCardPurchasing] = useState(false);
   const [lateCollecting, setLateCollecting] = useState(false);
+  const [orderDraft, setOrderDraft] = useState("");
+  const [ordering, setOrdering] = useState(false);
+  const [orderReply, setOrderReply] = useState<OrderReply | null>(null);
   const [online, setOnline] = useState(() => navigator.onLine);
   const [sessionLost, setSessionLost] = useState(false);
   const [decisions, setDecisions] = useState<Record<string, DecisionUi>>({});
@@ -155,6 +184,60 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const refreshPeriod = useCallback(async () => applyPeriod(await api.getPeriod()), [applyPeriod]);
   const refreshMonth = useCallback(async () => setMonth(await api.getSummary()), []);
   const refreshExpenses = useCallback(async () => setExpenses(await api.getExpenses()), []);
+  const refreshBag = useCallback(async () => setBag(await api.getBag().catch(() => null)), []);
+
+  const bagNight = useCallback(async () => {
+    if (bagNighting) return;
+    setBagNighting(true);
+    try {
+      const r = await api.demoBagNight();
+      setBag(r.bag);
+      setMandate(await api.getMandate());
+      toast(r.report ? "Elo trabajó esta noche. Mira lo que hizo en el Panel." : "Elo revisó tus alcancías y no hacía falta mover nada.");
+    } catch (e) {
+      toast(
+        e instanceof ApiError && e.code === "BAG_BLOCKED"
+          ? e.message
+          : "No pude simular la noche de Elo. No se movió nada de tu dinero.",
+      );
+    } finally {
+      setBagNighting(false);
+    }
+  }, [bagNighting, toast]);
+
+  const saveBag = useCallback(
+    async (rule: Parameters<Api["saveBag"]>[0]) => {
+      try {
+        setBag(await api.saveBag(rule));
+        setMandate(await api.getMandate());
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    [],
+  );
+
+  const removeBag = useCallback(async () => {
+    try {
+      setBag(await api.removeBag());
+      setMandate(await api.getMandate());
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const setBagPaused = useCallback(
+    async (paused: boolean) => {
+      try {
+        setBag(await api.setBagPaused(paused));
+      } catch {
+        toast("No pude cambiar el estado de la bolsa. Tu bolsa sigue como estaba.");
+      }
+    },
+    [toast],
+  );
 
   /** Animación del corte: el servidor ya lo registró entero; la UI muestra las filas en secuencia. */
   const reveal = useCallback(async (c: CutRun, token: number) => {
@@ -236,14 +319,16 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     try {
       await api.bootSession();
       const [st, feed, m] = await Promise.all([api.getState(), api.getFeed(), api.getMandate()]);
-      const [p, mo, ex] = await Promise.all([
+      const [p, mo, ex, bg] = await Promise.all([
         api.getPeriod().catch(() => null),
         api.getSummary().catch(() => null),
         api.getExpenses().catch(() => null),
+        api.getBag().catch(() => null),
       ]);
       applyFeed(feed);
       setApp(st);
       setMandate(m);
+      setBag(bg);
       if (p) applyPeriod(p);
       else setCutDeadlineMs(deadlineOf(st.period.next_cut?.seconds_left));
       setPeriod(p);
@@ -273,16 +358,24 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  /** El plan cambió: el plan mismo, el estado, el próximo corte y la meta del mes se vuelven a leer juntos. */
+  const refreshPlan = useCallback(
+    () => refreshPlanWith({ mandate: refreshMandate, state: refreshState, period: refreshPeriod, month: refreshMonth }),
+    [refreshMandate, refreshState, refreshPeriod, refreshMonth],
+  );
+
   /** Trae todo lo que puede haber cambiado por un corte, un cobro o una decisión. */
   const refreshAll = useCallback(async () => {
-    const [st, feed, p, mo, ex] = await Promise.all([
+    const [st, feed, p, mo, ex, bg] = await Promise.all([
       api.getState(),
       api.getFeed(),
       api.getPeriod(),
       api.getSummary(),
       api.getExpenses().catch(() => null),
+      api.getBag().catch(() => null),
     ]);
     setApp(st);
+    setBag(bg);
     applyFeed(feed);
     applyPeriod(p);
     setMonth(mo);
@@ -366,6 +459,34 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     }
   }, [lateCollecting, applyPeriod, toast]);
 
+  const placeOrder = useCallback(
+    async (text: string) => {
+      if (ordering) return;
+      setOrdering(true);
+      setOrderReply(null);
+      try {
+        const reply = await api.placeOrder(text);
+        setOrderReply(reply);
+        if (reply.intent) {
+          ingest([reply.intent]);
+          setIntents((list) => (list.some((x) => x.id === reply.intent!.id) ? list : [...list, reply.intent!]));
+          if (reply.kind === "approval") setOrderDraft("");
+        }
+        await refreshAll().catch(() => {});
+      } catch (e) {
+        toast(
+          e instanceof ApiError && e.status === 429
+            ? "Vas muy rápido. Espera un momento y vuelve a pedirlo."
+            : "No pude leer tu orden. No se movió nada de tu dinero.",
+        );
+      } finally {
+        setOrdering(false);
+      }
+    },
+    [ordering, ingest, refreshAll, toast],
+  );
+  const dismissOrder = useCallback(() => setOrderReply(null), []);
+
   const cardPurchase = useCallback(async () => {
     if (cardPurchasing) return;
     setCardPurchasing(true);
@@ -443,7 +564,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }, [reload]);
 
   const decide = useCallback(
-    async (i: Intent, d: "approve" | "reject") => {
+    async (i: Intent, d: "approve" | "reject", acceptance?: string) => {
       const id = i.approval?.id;
       if (!id) return;
       setDecisions((m) => ({ ...m, [id]: { kind: "working" } }));
@@ -453,7 +574,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           return rest;
         });
       try {
-        const done = await api.decide(id, d);
+        const done = await api.decide(id, d, acceptance);
         ingest([done]);
         setIntents((list) => list.map((x) => (x.id === done.id ? done : x)));
         clear();
@@ -463,6 +584,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       } catch (e) {
         if (e instanceof ApiError && e.code === "AGENT_PAUSED") {
           setDecisions((m) => ({ ...m, [id]: { kind: "paused" } }));
+        } else if (e instanceof ApiError && e.code === "TRANSFER_ACCEPTANCE_REQUIRED") {
+          clear();
+          toast(`${e.message} No se movió nada de tu dinero.`);
         } else if (e instanceof ApiError && (e.code === "APPROVAL_EXPIRED" || e.code === "APPROVAL_ALREADY_DECIDED")) {
           clear();
           await refreshAll().catch(() => {});
@@ -501,6 +625,13 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       month,
       expenses,
       mandate,
+      bag,
+      bagNighting,
+      bagNight,
+      saveBag,
+      removeBag,
+      setBagPaused,
+      refreshBag,
       intents,
       cut,
       cutFresh,
@@ -517,6 +648,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       schedulingCut,
       cardPurchasing,
       lateCollecting,
+      orderDraft,
+      setOrderDraft,
+      ordering,
+      orderReply,
+      placeOrder,
+      dismissOrder,
       collect,
       cardPurchase,
       lateCollection,
@@ -527,6 +664,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       setPaused,
       refreshAll,
       refreshMandate,
+      refreshPlan,
       refreshState,
       refreshFeed,
       refreshPeriod,
@@ -541,6 +679,13 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       month,
       expenses,
       mandate,
+      bag,
+      bagNighting,
+      bagNight,
+      saveBag,
+      removeBag,
+      setBagPaused,
+      refreshBag,
       intents,
       cut,
       cutFresh,
@@ -557,6 +702,12 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       schedulingCut,
       cardPurchasing,
       lateCollecting,
+      orderDraft,
+      setOrderDraft,
+      ordering,
+      orderReply,
+      placeOrder,
+      dismissOrder,
       collect,
       cardPurchase,
       lateCollection,
@@ -567,6 +718,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       setPaused,
       refreshAll,
       refreshMandate,
+      refreshPlan,
       refreshState,
       refreshFeed,
       refreshPeriod,

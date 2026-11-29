@@ -29,11 +29,12 @@ from datetime import datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 from typing import Any
 
-from apoyo.domain import iso, parse_iso
+from apoyo.domain import READ_CAPABILITIES, CapabilitySet, capabilities_of, iso, parse_iso
+from apoyo.domain.purge import purge_rows
 from apoyo.domain.sqlite_lock import LockedConnection
 
 from . import mcp_normalize as norm
-from .mcp_link import BeloLink
+from .mcp_link import BeloLink, capabilities_from_scopes
 from .port import Balance, GoalYield, ProviderMovement
 
 log = logging.getLogger("apoyo.belo_real")
@@ -74,6 +75,11 @@ class ProposalStore:
                 self._conn.execute("ROLLBACK")
                 raise
 
+    def purge_space(self, space_id: str) -> dict[str, int]:
+        """Borrado de cuenta: los cortes en modo propuesta del espacio y el estado de cada línea."""
+        s = (space_id,)
+        return purge_rows(self._conn, [("belo_proposal", "space_id=?", s), ("belo_proposal_cut", "space_id=?", s)])
+
     def is_proposal_cut(self, cut_run_id: str) -> bool:
         return self._conn.execute("SELECT 1 FROM belo_proposal_cut WHERE cut_run_id=?", (cut_run_id,)).fetchone() is not None
 
@@ -113,6 +119,9 @@ class RealBelo:
         self._balances: dict[str, tuple[datetime, list[Balance]]] = {}
         self._reads: dict[tuple[str, str, str], tuple[datetime, Any]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+        # Capacidades de ESCRITURA que suma la raíz de composición (hoy `transfer`, con el vínculo de escritura vigente y su
+        # permiso). Sin ella, el vínculo de lectura nunca declara escrituras.
+        self.write_capabilities: Callable[[str], CapabilitySet] | None = None
 
     # ------------------------------------------------------------------ modo
     def linked(self, space_id: str) -> bool:
@@ -121,6 +130,24 @@ class RealBelo:
     def active(self, space_id: str) -> bool:
         """¿Los datos de este espacio son reales? Con vínculo activo o con movimientos reales ya observados."""
         return self.linked(space_id) or self._has_history(space_id)
+
+    def capabilities(self, space_id: str) -> CapabilitySet:
+        """Lo que esta billetera puede hacer en el espacio: las lecturas que cubren los permisos concedidos de verdad.
+        Sin vínculo no puede nada. El vínculo de lectura no trae escrituras: solo las suma `write_capabilities`."""
+        if not self.linked(space_id):
+            return frozenset()
+        caps = capabilities_from_scopes(self.link.granted_scopes(space_id))
+        return caps | self.write_capabilities(space_id) if self.write_capabilities is not None else caps
+
+    def capabilities_on_connect(self, space_id: str) -> CapabilitySet:
+        """Lecturas que belo ofrece pero que el vínculo actual no cubre (sin vincular, o vinculado antes de pedir ese
+        permiso): conectar o reconectar las habilita."""
+        return READ_CAPABILITIES - self.capabilities(space_id)
+
+    def forget(self, space_id: str) -> None:
+        """Borrado de cuenta: nada de lo leído de belo para este espacio queda en memoria."""
+        self.expire(space_id)
+        self._locks.pop(space_id, None)
 
     def expire(self, space_id: str) -> None:
         """Descarta la caché del espacio: la próxima lectura va a belo (antes de cada corte)."""
@@ -224,6 +251,11 @@ class RoutedReader:
 
     def __init__(self, sim, real: RealBelo) -> None:
         self._sim, self._real = sim, real
+
+    def capabilities(self, space_id: str) -> CapabilitySet:
+        if self._real.active(space_id):
+            return self._real.capabilities(space_id)
+        return capabilities_of(self._sim, space_id)
 
     async def list_movements(self, space_id: str, since: datetime) -> list[ProviderMovement]:
         if self._real.active(space_id):

@@ -365,9 +365,53 @@ async def test_los_controles_de_la_demo_no_existen_en_un_espacio_real(real_setti
         link(app.state.container, sid)
         assert api.collect().status_code == 404
         assert api.post("/demo/card-purchase").status_code == 404
-        assert api.post("/demo/cut", {"in_seconds": 10}).status_code == 200      # «Simular corte»: propone, no mueve
+        cut = api.post("/demo/cut", {"in_seconds": 10})                           # «Simular corte»: no existe con belo real
+        assert cut.status_code == 409 and cut.json()["error"]["code"] == "DEMO_CUT_NOT_FOR_REAL"
         body = api.get("/state").json()
         assert body["data_source"] == "belo_real" and body["simulated"] is False
         assert api.get("/period").json()["collected"]["amount_minor"] == 201_000
         exp = api.get("/expenses").json()
         assert exp["total"]["amount_minor"] == 5_550 and len(exp["expenses"]) == 2
+
+
+# ------------------------------------------------------------------------------------------ sin vínculo: nunca un 500
+async def test_state_sin_vinculo_no_revienta_y_marca_el_saldo_no_disponible(c, mcp, clock):
+    sid = await real_owner(c)
+    await c.pipeline.observer.sync(sid)                                    # ya hay historia real: el lector sigue siendo belo
+    c.belo_link.disconnect(sid)                                            # POST /belo/disconnect: la fila desaparece
+    state = await Presenter(c).state(sid)                                  # antes: ReauthRequired("sin vínculo") => 500
+    assert state["data_source"] == "belo_real"
+    assert state["balances"]["spendable"] is None and state["balances"]["free"] is None
+    assert state["balances"]["goal"]["amount"]["amount_minor"] == 0 and state["balances"]["goal"]["progress_bps"] == 0
+    assert state["capabilities"] == []                                     # sin vínculo no puede nada
+
+
+async def test_ordenes_y_decisiones_sin_vinculo_no_inventan_el_progreso_de_la_meta(c, mcp, clock):
+    sid = await real_owner(c)
+    await c.pipeline.observer.sync(sid)
+    c.belo_link.disconnect(sid)
+    p = Presenter(c)
+    assert await p.goal_progress_text(sid) is None
+    assert (await p.goal_amount(sid)).amount_minor == 0
+
+
+async def test_el_endpoint_state_responde_200_sin_vinculo_y_la_tarjeta_pide_reconectar(real_settings, clock, prices, mcp):
+    from fastapi.testclient import TestClient
+
+    from apoyo.app import create_app
+    from .conftest import ORIGIN
+    from .test_f17_auth import FakeIdentity, as_api, login, tok
+
+    app = create_app(real_settings, clock=clock, prices=prices, id_verifier=FakeIdentity(), belo_mcp_reader=mcp)
+    with TestClient(app, base_url=ORIGIN, raise_server_exceptions=False) as client:
+        api = as_api(client, login(client, tok()).json())
+        sid = client.get("/api/v1/session").json()["space_id"]
+        link(app.state.container, sid)
+        await app.state.container.pipeline.observer.sync(sid)
+        assert api.post("/belo/disconnect", {}).status_code == 200
+        res = api.get("/state")
+        assert res.status_code == 200
+        assert res.json()["balances"]["spendable"] is None
+        assert api.get("/belo/summary").json() == {"connected": False, "reauth": False}   # la tarjeta ofrece conectar de nuevo
+        for path in ("/period", "/expenses"):
+            assert api.get(path).status_code == 200, path

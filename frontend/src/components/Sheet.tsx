@@ -1,4 +1,5 @@
 import { useEffect, useRef, type ReactNode } from "react";
+import { useSheetViewport } from "../lib/useSheetViewport";
 import { Button } from "./Button";
 
 type SheetProps = {
@@ -20,6 +21,7 @@ export function Sheet({ open, onClose, title, children, footer, initialFocus = "
   const opener = useRef<Element | null>(null);
   const openRef = useRef(open);
   openRef.current = open;
+  useSheetViewport(ref, open);
 
   useEffect(() => {
     const d = ref.current;

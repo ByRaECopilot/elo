@@ -1,6 +1,7 @@
-import { Activity, ChartPie, LayoutDashboard, LayoutList, LogIn, LogOut, type LucideIcon } from "lucide-react";
+import { Activity, ChartPie, FlaskConical, LayoutDashboard, LayoutList, LogOut, Settings, type LucideIcon } from "lucide-react";
 import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
 import { useAuth } from "../auth/AuthContext";
+import { showsSettingsTab, showsSimulationTab } from "../lib/simulation";
 import { useRouter, type Path } from "../router";
 import { useStore } from "../store/AppStore";
 import { Button } from "./Button";
@@ -52,7 +53,7 @@ export function DemoBanner() {
       <span aria-hidden className="size-2 shrink-0 rounded-full bg-visto-bd" />
       <span className="min-w-0 flex-1 truncate t-small">
         <span className="md:hidden font-semibold">Elo · </span>
-        {real ? "Tu cuenta · datos reales de belo · solo lectura" : account ? "Tu cuenta · datos simulados" : "Modo demo · datos simulados"}
+        {account ? (real ? "Tu cuenta · belo conectado" : "Tu cuenta") : "Modo demo · datos simulados"}
         {account && email && <span className="hidden sm:inline"> · {email}</span>}
       </span>
       {kind && (
@@ -60,7 +61,7 @@ export function DemoBanner() {
           compact
           variant="ghost"
           className="!text-inverse-fg hover:!bg-white/10"
-          icon={account ? <LogOut size={16} aria-hidden /> : <LogIn size={16} aria-hidden />}
+          icon={<LogOut size={16} aria-hidden />}
           loading={leaving}
           loadingText="Saliendo…"
           onClick={() => {
@@ -68,7 +69,7 @@ export function DemoBanner() {
             void signOut();
           }}
         >
-          {account ? "Cerrar sesión" : "Iniciar sesión"}
+          {account ? "Cerrar sesión" : "Salir"}
         </Button>
       )}
     </div>
@@ -82,13 +83,18 @@ const TABS: { path: Path; label: string; icon: LucideIcon }[] = [
   { path: "/plan", label: "Plan", icon: LayoutList },
   { path: "/actividad", label: "Actividad", icon: Activity },
   { path: "/resumen", label: "Tu mes", icon: ChartPie },
+  { path: "/simulacion", label: "Simulación", icon: FlaskConical },
+  { path: "/configuracion", label: "Configuración", icon: Settings },
 ];
 
 function useTabs() {
   const { path, go } = useRouter();
   const { app, hasRun, revealing } = useStore();
+  const { kind } = useAuth();
   const pending = app?.pending_approvals ?? 0;
-  return TABS.map((t) => {
+  const sim = showsSimulationTab(kind);
+  const settings = showsSettingsTab(kind);
+  return TABS.filter((t) => (t.path !== "/simulacion" || sim) && (t.path !== "/configuracion" || settings)).map((t) => {
     const active = path === t.path || (t.path === "/plan" && path === "/plan/cuentame");
     const badge = t.path === "/actividad" && pending > 0 ? pending : 0;
     const dot = t.path === "/resumen" && hasRun && !revealing && !active;
@@ -185,9 +191,11 @@ export function SideNav() {
 
 export function Shell({ children }: { children: ReactNode }) {
   const { online } = useStore();
+  const { path } = useRouter();
+  const wizard = path.startsWith("/bienvenida"); // el asistente de Elo es de pantalla completa: sin barra lateral ni pestañas
   return (
     <div className="flex h-dvh w-full flex-col md:flex-row">
-      <SideNav />
+      {!wizard && <SideNav />}
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col bg-bg">
         <DemoBanner />
         {!online && (
@@ -196,8 +204,8 @@ export function Shell({ children }: { children: ReactNode }) {
           </div>
         )}
         <main className="flex min-h-0 flex-1 flex-col">{children}</main>
-        <InstallInvite />
-        <TabBar />
+        {!wizard && <InstallInvite />}
+        {!wizard && <TabBar />}
       </div>
     </div>
   );
@@ -212,7 +220,7 @@ export function Screen({ children, footer, wide }: { children: ReactNode; footer
   const width = wide ? "max-w-[1240px] 2xl:max-w-[1680px]" : "max-w-[760px]";
   return (
     <>
-      <div data-scroll className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 pt-4 md:px-8 md:pt-6">
+      <div data-scroll className="relative min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-6 pt-4 md:px-8 md:pt-6">
         <div className={`mx-auto w-full ${width}`}>{children}</div>
       </div>
       {footer && (

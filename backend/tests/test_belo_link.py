@@ -83,13 +83,15 @@ class FakeReader:
         self.calls: list[tuple[str, dict]] = []
         self.fail_open: Exception | None = None
         self.fail_open_times = 0
+        self.by_token: dict[str, dict] = {}      # respuestas propias de un token (otra cuenta de belo)
 
     async def call_tools(self, access_token, calls):
         self.tokens.append(access_token)
         if self.fail_open is not None and (self.fail_open_times == 0 or len(self.tokens) <= self.fail_open_times):
             raise self.fail_open
         self.calls += calls
-        return [self.payloads[name] for name, _ in calls]
+        own = self.by_token.get(access_token, self.payloads)
+        return [own[name] for name, _ in calls]
 
 
 @pytest.fixture

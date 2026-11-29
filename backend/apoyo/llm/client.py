@@ -21,7 +21,7 @@ from pydantic import BaseModel, ValidationError
 from apoyo.config import Settings
 
 T = TypeVar("T", bound=BaseModel)
-LlmPurpose = Literal["choose_option", "phrase", "draft_mandate", "classify_message", "categorize_expense", "healthcheck"]
+LlmPurpose = Literal["choose_option", "phrase", "draft_mandate", "classify_message", "interpret_order", "categorize_expense", "healthcheck"]
 LlmOutcome = Literal["ok", "invalid_output", "error", "timeout", "budget_exceeded", "disabled"]
 log = logging.getLogger("apoyo.llm")
 

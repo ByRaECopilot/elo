@@ -13,6 +13,7 @@ from decimal import Decimal
 
 from apoyo.domain.sqlite_lock import LockedConnection
 from apoyo.domain import MandateRules, business_month, debit_for_pay, is_team_role, iso, month_bounds_utc, parse_iso
+from apoyo.domain.orders import ORDER_MARK
 from apoyo.domain.types import (
     COUNTING_STATUSES,
     ApprovalView,
@@ -35,6 +36,15 @@ from .schema import (
 from .expense_repo import ExpenseRepo
 from .status import intent_status_query
 from .telegram_repo import TelegramRepo
+
+
+
+def _not_order(alias: str = "cut_runs") -> str:
+    """Filtro SQL: el corte `alias` no es el corte propio de un pedido por chat o voz (su plan no lleva `ORDER_MARK`)."""
+    return f"NOT EXISTS (SELECT 1 FROM plans op WHERE op.cut_run_id={alias}.id AND op.llm_outcome='{ORDER_MARK}')"
+
+
+_NOT_ORDER = _not_order()
 
 __all__ = ["Ledger", "new_id", "sha256", "tables_missing_append_only", "APPEND_ONLY_TABLES", "intent_status_query",
            "SchemaMismatch", "check_registry", "schema_fingerprint", "expected_fingerprint"]
@@ -245,6 +255,11 @@ class Ledger:
     def first_mandate(self, space_id: str) -> sqlite3.Row | None:
         return self._one("SELECT * FROM mandate_versions WHERE space_id=? ORDER BY version ASC LIMIT 1", space_id)
 
+    def mandate_history(self, space_id: str) -> list[sqlite3.Row]:
+        """Todas las versiones del plan del espacio, de la primera a la última."""
+        return self._all("SELECT version, rules_json, source, signed_at FROM mandate_versions WHERE space_id=? "
+                         "ORDER BY version ASC", space_id)
+
     def mandate_by_id(self, mid: str) -> sqlite3.Row | None:
         return self._one("SELECT * FROM mandate_versions WHERE id=?", mid)
 
@@ -337,7 +352,7 @@ class Ledger:
             "SELECT r.* FROM demo_cut_requests r WHERE r.space_id=? AND r.rowid = ("
             "SELECT r2.rowid FROM demo_cut_requests r2 WHERE r2.space_id=r.space_id "
             "ORDER BY r2.created_at DESC, r2.rowid DESC LIMIT 1) AND NOT EXISTS ("
-            "SELECT 1 FROM cut_runs c WHERE c.space_id=r.space_id AND c.scheduled_for=r.scheduled_for)", space_id)
+            f"SELECT 1 FROM cut_runs c WHERE c.space_id=r.space_id AND c.scheduled_for=r.scheduled_for AND {_not_order('c')})", space_id)
 
     def pending_demo_requests(self) -> list[sqlite3.Row]:
         """La vigente de cada espacio, la más próxima primero."""
@@ -345,7 +360,7 @@ class Ledger:
             "SELECT r.* FROM demo_cut_requests r WHERE r.rowid = ("
             "SELECT r2.rowid FROM demo_cut_requests r2 WHERE r2.space_id=r.space_id "
             "ORDER BY r2.created_at DESC, r2.rowid DESC LIMIT 1) AND NOT EXISTS ("
-            "SELECT 1 FROM cut_runs c WHERE c.space_id=r.space_id AND c.scheduled_for=r.scheduled_for) "
+            f"SELECT 1 FROM cut_runs c WHERE c.space_id=r.space_id AND c.scheduled_for=r.scheduled_for AND {_not_order('c')}) "
             "ORDER BY r.scheduled_for")
 
     def insert_cut_run(self, *, space_id: str, scheduled_for: datetime, trigger: str, demo_request_id: str | None,
@@ -367,22 +382,50 @@ class Ledger:
         return self._one("SELECT * FROM cut_runs WHERE id=?", cid)
 
     def cut_run_at(self, space_id: str, scheduled_for: datetime) -> sqlite3.Row | None:
-        return self._one("SELECT * FROM cut_runs WHERE space_id=? AND scheduled_for=?", space_id, iso(scheduled_for))
+        """El corte del plan o de demo de ese instante. El corte propio de un pedido (`_NOT_ORDER`) nunca cuenta: no
+        puede tapar un corte programado ni una solicitud de demo."""
+        return self._one(f"SELECT * FROM cut_runs WHERE space_id=? AND scheduled_for=? AND {_NOT_ORDER}",
+                         space_id, iso(scheduled_for))
+
+    def instant_taken(self, space_id: str, at: datetime) -> bool:
+        """¿Algún corte (de pedido o no) o solicitud de demo del espacio usa ya este instante? Los cortes son únicos por
+        instante, así que un pedido elige uno libre."""
+        stamp = iso(at)
+        return (self._one("SELECT 1 FROM cut_runs WHERE space_id=? AND scheduled_for=?", space_id, stamp) is not None
+                or self._one("SELECT 1 FROM demo_cut_requests WHERE space_id=? AND scheduled_for=?", space_id, stamp)
+                is not None)
 
     def cut_runs(self, space_id: str, limit: int) -> list[sqlite3.Row]:
-        return self._all("SELECT * FROM cut_runs WHERE space_id=? ORDER BY scheduled_for DESC, rowid DESC LIMIT ?",
-                         space_id, limit)
+        """Los cortes del espacio. Un pedido por chat o voz guarda su intención bajo un corte propio que no es un corte
+        del plan (`_NOT_ORDER`): no cuenta como corte ni mueve el calendario."""
+        return self._all(f"SELECT * FROM cut_runs WHERE space_id=? AND {_NOT_ORDER} "
+                         "ORDER BY scheduled_for DESC, rowid DESC LIMIT ?", space_id, limit)
 
     def latest_cut_run(self, space_id: str) -> sqlite3.Row | None:
         rows = self.cut_runs(space_id, 1)
         return rows[0] if rows else None
 
     def last_planned_cut_at(self, space_id: str) -> datetime | None:
-        row = self._one("SELECT MAX(scheduled_for) AS m FROM cut_runs WHERE space_id=? AND outcome='planned'", space_id)
+        row = self._one(f"SELECT MAX(scheduled_for) AS m FROM cut_runs WHERE space_id=? AND outcome='planned' AND {_NOT_ORDER}", space_id)
         return parse_iso(row["m"]) if row and row["m"] else None
 
+    def manual_cuts_between(self, space_id: str, start: datetime, end: datetime) -> list[sqlite3.Row]:
+        """Los cortes «Repartir ahora» (los que pidió la persona, `trigger='demo'`, en una cuenta `owner`) con instante en
+        `[start, end)`, cuenten o no (también los vacíos, pausados o con error): son los que gastan el límite diario."""
+        return self._all(
+            "SELECT c.* FROM cut_runs c JOIN spaces s ON s.id=c.space_id WHERE c.space_id=? AND s.kind='owner' "
+            f"AND c.trigger='demo' AND c.scheduled_for>=? AND c.scheduled_for<? AND {_not_order('c')} "
+            "ORDER BY c.scheduled_for, c.rowid", space_id, iso(start), iso(end))
+
+    def last_manual_planned_cut(self, space_id: str, month: str) -> sqlite3.Row | None:
+        """El último «Repartir ahora» que repartió algo (`planned`) en ese mes de negocio."""
+        return self._one(
+            "SELECT c.* FROM cut_runs c JOIN spaces s ON s.id=c.space_id WHERE c.space_id=? AND s.kind='owner' "
+            f"AND c.trigger='demo' AND c.outcome='planned' AND c.business_month=? AND {_not_order('c')} "
+            "ORDER BY c.scheduled_for DESC, c.rowid DESC LIMIT 1", space_id, month)
+
     def last_schedule_cut_at(self, space_id: str) -> datetime | None:
-        row = self._one("SELECT MAX(scheduled_for) AS m FROM cut_runs WHERE space_id=? AND trigger='schedule'", space_id)
+        row = self._one(f"SELECT MAX(scheduled_for) AS m FROM cut_runs WHERE space_id=? AND trigger='schedule' AND {_NOT_ORDER}", space_id)
         return parse_iso(row["m"]) if row and row["m"] else None
 
     def cut_income_rows(self, cut_run_id: str) -> list[sqlite3.Row]:
@@ -557,11 +600,17 @@ class Ledger:
         return DestinationView(d["id"], d["space_id"], d["kind"], d["provenance"], self.verification_state(d["id"]),
                                self.replacement_of(d["id"]) is not None)
 
+    def is_order_intent(self, row) -> bool:
+        """¿Esta intención la pidió la persona por chat o voz? Lo dice el plan de una sola intención donde nació."""
+        plan = self.plan(row["plan_id"])
+        return plan is not None and plan["llm_outcome"] == ORDER_MARK
+
     def intent_view(self, intent_id: str) -> IntentView:
         r = self.intent(intent_id)
         return IntentView(r["id"], r["space_id"], r["kind"], r["obligation_key"], self.destination_view(r["destination_id"]),
                           r["amount_minor"], r["currency"], r["pay_amount_minor"], r["pay_currency"],
-                          r["fx_rate"], r["fx_source"], r["obligation_month"], self.is_team_intent(r))
+                          r["fx_rate"], r["fx_source"], r["obligation_month"], self.is_team_intent(r),
+                          self.is_order_intent(r))
 
     def approval_view(self, intent_id: str) -> ApprovalView | None:
         a = self.approval_for_intent(intent_id)

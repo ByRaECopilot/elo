@@ -1,4 +1,4 @@
-import { Apple, FlaskConical, Info } from "lucide-react";
+import { Apple, ArrowLeft, Info } from "lucide-react";
 import { useState, type FormEvent } from "react";
 import { useAuth } from "../auth/AuthContext";
 import { AuthFlowError } from "../auth/firebase";
@@ -32,13 +32,13 @@ function GoogleMark() {
   );
 }
 
-/** Pantalla de entrada: Google, correo y contraseña, o la demo de Lucía sin cuenta. */
-export function LoginScreen({ notice }: { notice: string | null }) {
+/** Pantalla de entrada: Google, o correo y contraseña. La demo sin cuenta se ofrece en la landing, a la que vuelve «Regresar». */
+export function LoginScreen({ notice, onBack }: { notice: string | null; onBack: () => void }) {
   const auth = useAuth();
   const [mode, setMode] = useState<Mode>("signin");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [busy, setBusy] = useState<"form" | "google" | "apple" | "demo" | null>(null);
+  const [busy, setBusy] = useState<"form" | "google" | "apple" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sent, setSent] = useState(false);
 
@@ -105,9 +105,14 @@ export function LoginScreen({ notice }: { notice: string | null }) {
   return (
     <main className="flex min-h-dvh w-full items-start justify-center overflow-y-auto bg-bg px-4 py-8 md:items-center md:px-8">
       <div className="w-full max-w-[440px] anim-rise">
-        <header className="mb-6">
-          <div className="t-h1">Elo</div>
-          <p className="t-body text-muted">El agente que administra tu belo</p>
+        <header className="mb-6 flex items-start justify-between gap-3">
+          <div>
+            <div className="t-h1">Elo</div>
+            <p className="t-body text-muted">El agente que administra tu belo</p>
+          </div>
+          <Button compact icon={<ArrowLeft size={18} aria-hidden />} disabled={busy !== null} onClick={onBack}>
+            Regresar
+          </Button>
         </header>
 
         <section aria-label={TITLE[mode]} className="rounded-lg border border-border bg-surface p-5 shadow-card">
@@ -194,19 +199,6 @@ export function LoginScreen({ notice }: { notice: string | null }) {
           </div>
         </section>
 
-        <section aria-label="Probar sin cuenta" className="mt-4 rounded-lg border border-border bg-surface-2 p-4">
-          <Button
-            full
-            icon={<FlaskConical size={18} aria-hidden />}
-            loading={busy === "demo"}
-            loadingText="Preparando la demo…"
-            disabled={busy !== null}
-            onClick={() => void attempt("demo", auth.enterDemo)}
-          >
-            Entrar a la demo de Lucía
-          </Button>
-          <p className="mt-2 t-caption text-muted">Probar sin cuenta: un espacio de ejemplo solo para ti, con datos simulados.</p>
-        </section>
       </div>
     </main>
   );

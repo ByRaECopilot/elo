@@ -4,7 +4,7 @@ Es el único paquete que importa `apoyo.belo_write`. Lo construye la raíz de co
 `build_vault_moves`; la API solo conoce el puerto de `apoyo.vault_contract`.
 """
 
-from .factory import build_vault_moves
+from .factory import build_vault_moves, build_write_access, build_write_link
 from .service import VaultConfig, VaultMoveService
 
-__all__ = ["build_vault_moves", "VaultConfig", "VaultMoveService"]
+__all__ = ["build_vault_moves", "build_write_access", "build_write_link", "VaultConfig", "VaultMoveService"]

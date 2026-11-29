@@ -5,7 +5,7 @@ import type { Beneficiary, Destination } from "../src/api/types.ts";
 import { matchBeneficiary, matchBiller } from "../src/screens/tell/matching.ts";
 import type { Form, SupRow } from "../src/screens/tell/model.ts";
 import { isPct, isPositive } from "../src/screens/tell/numbers.ts";
-import { formToRules } from "../src/screens/tell/model.ts";
+import { draftToForm, formToRules } from "../src/screens/tell/model.ts";
 import {
   nothingToSign,
   obligationPendingReason,
@@ -29,6 +29,7 @@ const form = (over: Partial<Form> = {}): Form => ({
   goalTarget: "1200",
   surplusPct: "30",
   threshold: "100",
+  income: "2000",
   ...over,
 });
 const sup = (over: Partial<SupRow> = {}): SupRow => ({
@@ -94,9 +95,9 @@ test("un apoyo sin monto, sin cuenta o sin propósito no se firma, aunque la per
   assert.deepEqual(pendingSupportNames(f, (s) => (s.beneficiary_id === "b-graciela" ? "Graciela" : undefined)), ["Graciela"]);
 });
 
-test("sin ningún pago, equipo ni apoyo completo no hay qué firmar", () => {
+test("un plan sin ningún pago se puede firmar: hay meses sin nada que pagar", () => {
   const f = form({ obligations: [], support: [sup({ beneficiary_id: "" })] });
-  assert.deepEqual(signIssues(f).map((i) => i.text), ["Agrega al menos un pago, un pago al equipo o un apoyo completo"]);
+  assert.deepEqual(signIssues(f).map((i) => i.text), []);
 });
 
 test("lo demás sigue siendo obligatorio y cada pendiente lleva a su campo", () => {
@@ -139,12 +140,10 @@ test("cuenta vacía: alquiler y celular sin destino de pago no bloquean, no se f
   assert.deepEqual(rules.obligations.map((o) => o.destination_id), ["d-rent"], "el backend nunca recibe un pago sin destino");
 });
 
-test("si ningún pago tiene destino y no hay más, no hay qué firmar y se dice por qué", () => {
+test("si ningún pago tiene destino, igual se firma: esos pagos quedan pendientes", () => {
   const f = form({ obligations: [orphan("o1", "alquiler"), orphan("o2", "celular")] });
   assert.equal(nothingToSign(f), true);
-  assert.deepEqual(signIssues(f).map((i) => i.text), [
-    "No queda nada que firmar: registra el destino de pago de tus pagos o agrega un apoyo completo",
-  ]);
+  assert.deepEqual(signIssues(f).map((i) => i.text), []);
   assert.equal(nothingToSign(form({ obligations: [orphan("o1", "alquiler")], support: [sup()] })), false);
 });
 
@@ -190,4 +189,42 @@ test("los números se leen con coma o punto y los porcentajes llegan hasta 100",
   assert.equal(isPositive("0"), false);
   assert.equal(isPct("100"), true);
   assert.equal(isPct("101"), false);
+});
+
+const rulesOf = (over: Partial<Form> = {}, base: Parameters<typeof formToRules>[1] = null, draft: Parameters<typeof formToRules>[2] = null) =>
+  formToRules(form(over), base, draft);
+
+test("en una cuenta nueva el tope por envío es el mayor entre el umbral y la meta, nunca el umbral solo", () => {
+  const r = rulesOf({ threshold: "100", income: "2000" });
+  assert.equal(r.approval_threshold_minor, 10_000);
+  assert.equal(r.per_move_cap_minor, 200_000);
+  assert.ok(r.per_move_cap_minor > r.approval_threshold_minor);
+  assert.equal(rulesOf({ threshold: "500", income: "200" }).per_move_cap_minor, 50_000);
+});
+
+test("el tope por envío del plan vigente se conserva", () => {
+  const base = { ...rulesOf(), per_move_cap_minor: 25_000, expected_monthly_income_minor: 150_000 };
+  assert.equal(rulesOf({}, base).per_move_cap_minor, 25_000);
+});
+
+test("la meta de ingresos que se firma es la del formulario, no un 0", () => {
+  assert.equal(rulesOf({ income: "2000" }).expected_monthly_income_minor, 200_000);
+  assert.equal(rulesOf({ income: "1.234,5".replace(".", "") }).expected_monthly_income_minor, 123_450);
+});
+
+test("si el modelo no extrae la meta, el formulario se la pide a la persona en vez de firmar con 0", () => {
+  const view = { mandate: null, beneficiaries: [], own_destinations: [], timezone: "America/Lima", latest_draft: null };
+  const { form: f, suggested } = draftToForm({ rules: { approval_threshold_minor: 10_000 }, missing: [], warnings: [] }, view);
+  assert.equal(f.income, "");
+  assert.equal(suggested.has("income"), false);
+  const issue = signIssues({ ...f, obligations: form().obligations }).find((i) => i.target?.type === "income");
+  assert.equal(issue?.text, "Meta de ingresos: escribe cuánto esperas cobrar este mes");
+  assert.deepEqual(signIssues(form({ income: "2000" })).filter((i) => i.target?.type === "income"), []);
+});
+
+test("si el modelo sí trae la meta, entra sugerida al formulario", () => {
+  const view = { mandate: null, beneficiaries: [], own_destinations: [], timezone: "America/Lima", latest_draft: null };
+  const { form: f, suggested } = draftToForm({ rules: { expected_monthly_income_minor: 250_000 }, missing: [], warnings: [] }, view);
+  assert.equal(f.income, "2500");
+  assert.equal(suggested.has("income"), true);
 });

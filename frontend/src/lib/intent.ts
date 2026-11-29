@@ -3,6 +3,10 @@ import type { BadgeStatus } from "../components/StatusBadge";
 import { fmtBps, fmtMinor } from "./format";
 
 export function intentTitle(i: Intent): string {
+  if (i.order) {
+    const to = i.beneficiary?.display_name ?? i.destination?.label ?? "tu destinatario";
+    return i.purpose ? `Pedido · ${to} · ${i.purpose}` : `Pedido · ${to}`;
+  }
   if (i.team) return `Tu equipo · ${i.beneficiary?.display_name ?? "tu colaborador"} · ${i.purpose ?? "proyecto"}`;
   if (i.kind === "support_transfer") {
     const who = i.beneficiary?.display_name ?? "tu familia";
@@ -29,6 +33,7 @@ const CODE_NAMES: Record<string, string> = {
 
 export function ruleName(i: Intent, rules: MandateRules | null): string {
   const code = i.verdict?.primary_code;
+  if (i.order && (!code || code === "NEEDS_APPROVAL_ORDER" || code === "WITHIN_MANDATE")) return "Pedido tuyo";
   if (code && CODE_NAMES[code]) return CODE_NAMES[code];
   if (i.kind === "own_payment") return "Tus pagos";
   if (i.team) return rules ? `Tu equipo · umbral ${fmtMinor(rules.approval_threshold_minor, "USD")}` : "Tu equipo";

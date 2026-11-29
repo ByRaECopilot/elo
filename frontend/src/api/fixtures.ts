@@ -9,6 +9,7 @@
 //   ?ai=off          POST /mandate/draft responde 503 LLM_UNAVAILABLE (formulario vacío)
 //   ?ttl=20          segundos de vigencia del OK (default 900) para mostrar la caducidad
 import { ApiError } from "./http";
+import { looksLikeAccountNumber } from "../lib/orders";
 import type { Api } from "./api";
 import type {
   AppState,
@@ -23,14 +24,18 @@ import type {
   ExpenseCategoryTotal,
   ExpensesView,
   ExpenseView,
+  BagRun,
+  BagView,
   FxUsed,
   Intent,
   Mandate,
   MandateDraft,
   MandateRules,
+  SavingAdvice,
   MandateView,
   Money,
   MonthInSimple,
+  OrderReply,
   MonthLine,
   NextCut,
   PeriodView,
@@ -62,6 +67,7 @@ const usd = (minor: number) => money(minor, "USD");
 const usdt = (cents: number): Money => ({ amount_minor: cents * 10000, currency: "USDT", display: display(cents, "USD") });
 
 const iso = (ms: number) => new Date(ms).toISOString();
+const THRESHOLD_COOLDOWN_MS = 24 * 3600 * 1000;
 
 function localLabel(ms: number): string {
   const parts = new Intl.DateTimeFormat("es", {
@@ -125,6 +131,27 @@ function delay(ms: number, signal?: AbortSignal) {
     });
   });
 }
+/* Bolsa para Elo (fixtures): lo mismo que la demo del servidor, en memoria. Bolsa de ejemplo: USD 100, perfil moderado. */
+const BAG_PROFILES: BagView["profiles"] = [
+  { key: "conservative", title: "Conservador", min_gain_points: "1", min_gain_other_currency_points: null,
+    summary: "Solo entre alcancías en dólares y solo si la mejora es de 1 punto o más. Mueve poco y no cambia de moneda." },
+  { key: "moderate", title: "Moderado", min_gain_points: "0.5", min_gain_other_currency_points: null,
+    summary: "Solo entre alcancías en dólares; mueve con una mejora de 0,50 puntos o más. No cambia de moneda." },
+  { key: "aggressive", title: "Arriesgado", min_gain_points: "0.25", min_gain_other_currency_points: "5",
+    summary: "En dólares mueve desde 0,25 puntos. Puede ir a otra moneda solo si la mejora es de 5 puntos o más, y entonces te avisa del riesgo de tipo de cambio." },
+];
+const BAG_RISK = "Es rendimiento variable de un protocolo externo; puede bajar o perderse.";
+const BAG_NIGHT_TEXT =
+  "Esta noche moví USD 100,00 de «Viaje a Rosario» (USDC, 2,32 %) a «Fondo flexible» (USDT, 3,33 %): por tu perfil moderado, la mejora de 1,01 puntos lo justificaba. Rendiría ~USD 0,08 más al mes (estimado; la tasa es variable y puede bajar). belo te muestra el costo del cambio antes de confirmar. " + BAG_RISK;
+const bagState: { view: BagView } = {
+  view: {
+    has_plan: true, configured: false, bag: null, mode: "simulated", paused: false, agent_paused: false,
+    global_kill_switch: false, location: null, timezone: "America/Lima", next_run: null, profiles: BAG_PROFILES,
+    risk_line: BAG_RISK, last: null, runs: [],
+  },
+};
+const bagMoney = (minor: number) => ({ amount_minor: minor, currency: "USD", display: `USD ${(minor / 100).toFixed(2).replace(".", ",")}` });
+
 const latency = () => delay(90 + Math.random() * 120);
 
 /* ---------- datos sembrados ---------- */
@@ -156,6 +183,27 @@ const BENEFICIARIES: Beneficiary[] = [
 ];
 
 const TEAM_PROJECT = "Proyecto con agencia";
+
+/** Alcancía simulada de Lucía que Elo propone (la de su meta, como en el backend): estimado = monto × tasa anual / 12. */
+const DEMO_VAULT = { name: "Viaje a Rosario", currency: "USDC", rate_text: "2,32 %", rate_pct: "2.32" };
+const ADVICE_CAVEAT = "estimado; la tasa es variable y puede bajar";
+
+function savingAdviceFor(debitMinor: number): SavingAdvice | null {
+  if (debitMinor <= 0) return null;
+  const estimate = Math.floor((debitMinor * 232 * 2 + 120_000) / (2 * 120_000));
+  const text =
+    `Te propongo poner ${usd(debitMinor).display} en tu alcancía «${DEMO_VAULT.name}» (${DEMO_VAULT.currency}, ${DEMO_VAULT.rate_text} anual): ` +
+    `es la de tu meta y está en dólares, como tu ahorro. Rendiría ~${usd(estimate).display} al mes (${ADVICE_CAVEAT}). ` +
+    `«Fondo flexible» rinde más (USDT, 3,33 %), pero no es la de tu meta: si prefieres rendimiento, cámbialo tú. Elo propone; no mueve dinero.`;
+  return {
+    kind: "goal",
+    text,
+    amount: usd(debitMinor),
+    vault: { name: DEMO_VAULT.name, currency: DEMO_VAULT.currency, rate_pct: DEMO_VAULT.rate_pct },
+    monthly_estimate: usd(estimate),
+    data_source: "simulated",
+  };
+}
 
 const RULES: MandateRules = {
   base_currency: "USD",
@@ -225,8 +273,10 @@ type Item = {
   needsApproval: boolean;
   blocked: boolean;
   team?: boolean;
+  /** Débito que el plan pide para el movimiento antes de recortar (centavos de USD). */
+  required: number;
 };
-type Plan = { items: Item[]; buffer: number; trimmed: boolean };
+type Plan = { items: Item[]; buffer: number; bufferRequired: number; trimmed: boolean };
 
 const OWN = [
   { id: "int-rent", label: "Alquiler", pay: 180000, debit: 48000, dest: dRent },
@@ -258,6 +308,7 @@ function planFor(baseMinor: number, monthBase: number, teamDue = false): Plan {
       purpose: o.label,
       needsApproval: false,
       blocked,
+      required: o.debit,
     });
   }
   if (teamDue) {
@@ -276,6 +327,7 @@ function planFor(baseMinor: number, monthBase: number, teamDue = false): Plan {
       needsApproval: t.debit > RULES.approval_threshold_minor,
       blocked: false,
       team: true,
+      required: t.debit,
     });
   }
   const cap = Math.floor((monthBase * RULES.support_cap_income_bps) / 10000);
@@ -299,6 +351,7 @@ function planFor(baseMinor: number, monthBase: number, teamDue = false): Plan {
       purpose: s.purpose,
       needsApproval: debit > RULES.approval_threshold_minor,
       blocked: false,
+      required: s.debit,
     });
   }
   const buffer = Math.max(0, Math.min(RULES.buffer_target_minor, remaining));
@@ -316,8 +369,9 @@ function planFor(baseMinor: number, monthBase: number, teamDue = false): Plan {
     purpose: RULES.savings.goal_name,
     needsApproval: false,
     blocked: saved <= 0,
+    required: saved,
   });
-  return { items, buffer, trimmed };
+  return { items, buffer, bufferRequired: RULES.buffer_target_minor, trimmed };
 }
 
 /* ---------- gastos (compras con la tarjeta) ---------- */
@@ -371,6 +425,8 @@ class Engine {
   version = 1;
   rules: MandateRules = structuredClone(RULES);
   source: Mandate["source"] = "preset";
+  /** Cuándo la persona fijó el umbral vigente (el plan de partida no cuenta); el servidor real aplica la misma espera. */
+  thresholdSetAt: number | null = null;
   signedAt = iso(Date.now());
   paused = false;
   cols: Col[] = [];
@@ -640,7 +696,7 @@ class Engine {
     if (it.kind === "own_payment")
       return `Pagué tu ${it.label.toLowerCase()}: ${it.pay.display} (${it.debit.display}) con tu tarjeta virtual. Es tu pago propio y va antes que cualquier apoyo.`;
     if (it.kind === "savings_conversion")
-      return `Aparté ${it.debit.display} en tu meta ${RULES.savings.goal_name}: el 30 % de lo que sobró. Quedan en dólares digitales con rendimiento variable: puede bajar y no está garantizado.`;
+      return `Aparté ${it.debit.display} en tu meta ${RULES.savings.goal_name}: el 30 % de lo que sobró. Quedan en dólares digitales con rendimiento variable: puede bajar y no está garantizado. ${savingAdviceFor(it.debit.amount_minor)?.text ?? ""}`.trim();
     if (it.team && state === "pending_approval")
       return `Preparé ${it.pay.display} para ${who} (${it.purpose}). Supera tu umbral de USD 100,00: necesita tu OK. Queda reservado.`;
     if (it.team)
@@ -702,8 +758,10 @@ class Engine {
         ...i,
         approval: { ...i.approval!, decision: "approved", decided_via: "web", seconds_left: 0 },
         explanation: {
-          text: `Envié ${i.pay.display} (${i.debit.display}) a ${i.beneficiary?.display_name} para ${i.purpose}, con tu OK.`,
-          template_id: "support.executed",
+          text: i.order
+            ? `Pagué ${i.pay.display} a ${i.beneficiary?.display_name}${i.purpose ? ` para ${i.purpose}` : ""}, como pediste y aprobaste tú.`
+            : `Envié ${i.pay.display} (${i.debit.display}) a ${i.beneficiary?.display_name} para ${i.purpose}, con tu OK.`,
+          template_id: i.order ? "order.executed" : "support.executed",
           rewritten_by_llm: false,
         },
       });
@@ -722,6 +780,85 @@ class Engine {
     const cut = this.cuts.find((c) => c.id === i.cut_run_id);
     if (cut) cut.pending_approvals = Math.max(0, cut.pending_approvals - 1);
     return this.view(r);
+  }
+
+  /** «Pídele algo a Elo»: lee la orden con reglas simples (el servidor real usa el modelo y el mismo ancla al texto). */
+  placeOrder(text: string): OrderReply {
+    const t = text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+    const ask = (message: string): OrderReply => ({ kind: "asked", message, register: false, intent: null });
+    if (looksLikeAccountNumber(text))
+      return {
+        kind: "new_account",
+        message: "Para pagar a una cuenta nueva, primero regístrala con su palabra secreta. Lo haces en tu plan, en «Cuentas».",
+        register: true,
+        intent: null,
+      };
+    const ben = BENEFICIARIES.find((b) => [b.display_name, b.relationship].some((n) => t.includes(n.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase())));
+    if (!ben)
+      return {
+        kind: "new_account",
+        message: "Para pagar a una cuenta nueva, primero regístrala con su palabra secreta. Lo haces en tu plan, en «Cuentas».",
+        register: true,
+        intent: null,
+      };
+    const amount = /(\d[\d.]*)\s*(mil)?/.exec(t);
+    if (!amount) return ask(`No encontré el monto en tu orden. ¿Cuánto le pago a «${ben.destinations[0].label}»? Escríbelo completo.`);
+    const units = Number(amount[1].replace(/\./g, "")) * (amount[2] ? 1000 : 1);
+    const currency = /dolar|usd/.test(t) ? "USD" : /peso|ars/.test(t) ? "ARS" : /sol|soles|pen/.test(t) ? "PEN" : null;
+    if (!currency) return ask("¿En qué moneda: dólares, soles o pesos argentinos? Repite la orden diciéndolo.");
+    const pay = units * 100;
+    const debit = currency === "USD" ? pay : currency === "ARS" ? Math.ceil(pay / 1750) : Math.ceil(pay / 3.75);
+    const at = Date.now();
+    const n = ++this.seq;
+    const noCap = !this.cuts.some((c) => c.outcome === "planned");   // sin cobro repartido el tope de apoyo del mes vale 0
+    const blocked = noCap || debit > 25000;
+    const dest = ben.destinations[0];
+    const purpose = /para ([a-zñ ]{3,40})$/.exec(t)?.[1]?.trim() ?? null;
+    const what = `${money(pay, currency).display}${currency === "USD" ? "" : ` (${usd(debit).display})`} a ${ben.display_name}${purpose ? ` para ${purpose}` : ""}`;
+    const intent: Intent = {
+      id: `ord-${n}`,
+      cut_run_id: `order-${n}`,
+      plan_id: `plan-order-${n}`,
+      kind: "support_transfer",
+      team: false,
+      order: true,
+      status: blocked ? "blocked" : "pending_approval",
+      obligation_month: null,
+      pay: money(pay, currency),
+      debit: usd(debit),
+      fx: null,
+      beneficiary: { id: ben.id, display_name: ben.display_name },
+      destination: dest,
+      purpose,
+      verdict: {
+        outcome: blocked ? "blocked" : "needs_approval",
+        primary_code: blocked ? (noCap ? "OVER_MONTHLY_SUPPORT_CAP" : "OVER_PER_MOVE_CAP") : "NEEDS_APPROVAL_ORDER",
+        codes: [blocked ? (noCap ? "OVER_MONTHLY_SUPPORT_CAP" : "OVER_PER_MOVE_CAP") : "NEEDS_APPROVAL_ORDER"],
+        evaluated_at: iso(at),
+      },
+      approval: blocked
+        ? null
+        : {
+            id: `apr-ord-${n}`,
+            expires_at: iso(at + TTL_S * 1000),
+            expires_local: hhmm(at + TTL_S * 1000),
+            seconds_left: TTL_S,
+            window_minutes: Math.round(TTL_S / 60),
+            decision: null,
+            decided_via: null,
+          },
+      execution: null,
+      explanation: {
+        text: blocked
+          ? `Frené ${what}: ${noCap ? "Tu tope de apoyo del mes es 0: necesitas un cobro primero." : "Supera tu tope por movimiento (USD 250,00)."}`
+          : `Armé el pago que pediste: ${what}. Nada sale sin tu OK; si no respondes antes de las ${hhmm(at + TTL_S * 1000)}, no se envía.`,
+        template_id: blocked ? "any.blocked" : "order.pending_approval",
+        rewritten_by_llm: false,
+      },
+      created_at: iso(at),
+    };
+    this.recs.push({ intent, expiresMs: blocked ? undefined : at + TTL_S * 1000 });
+    return { kind: blocked ? "blocked" : "approval", message: intent.explanation.text, register: false, intent: this.view({ intent }) };
   }
 
   /* --- agregados --- */
@@ -796,6 +933,9 @@ class Engine {
       llm_status: AI_OFF ? "disabled" : "ok",
       mandate_version: this.version,
       telegram: { mode: "off", bot_username: null, owner_linked: false },
+      capabilities: ["read_balances", "read_transactions", "read_vaults", "read_vault_yields", "swap", "transfer", "move_between_vaults"],
+      capabilities_on_connect: [],
+      onboarding: { completed: true, steps_done: 6, steps_total: 6, next_step: null },
     };
   }
 
@@ -831,11 +971,13 @@ class Engine {
         destination_id: it.destination.id,
         purpose: it.purpose,
         team: it.team ?? false,
+        required: usd(it.required),
       }));
       preview = {
         option_key: plan.trimmed ? "support_prorata" : "as_mandated",
         moves,
         buffer_reserved: usd(plan.buffer),
+        buffer_required: usd(plan.bufferRequired),
         trimmed: plan.trimmed,
       };
     }
@@ -1003,6 +1145,7 @@ class Engine {
       proposal_mode: false,
       lines,
       yield: this.yieldView(vs),
+      saving_advice: savingAdviceFor(saved),
       support_by_purpose: doneSupport.map((i) => ({ purpose: i.purpose ?? "", beneficiary: i.beneficiary?.display_name ?? "", pay: i.pay, debit: i.debit })),
       team_payments: doneTeam.map((i) => ({ purpose: i.purpose ?? "", beneficiary: i.beneficiary?.display_name ?? "", pay: i.pay, debit: i.debit })),
       text,
@@ -1022,6 +1165,7 @@ class Engine {
       own_destinations: [dRent, dPhone, dGoal],
       timezone: TZ,
       latest_draft: null,
+      threshold_change_available_at: this.thresholdSetAt === null ? null : iso(this.thresholdSetAt + THRESHOLD_COOLDOWN_MS),
     };
   }
 }
@@ -1042,10 +1186,17 @@ export const fixtureApi: Api = {
   async ownerInvite() {
     throw new ApiError(409, "TELEGRAM_DISABLED", "Telegram no está activo en la demo sin servidor.");
   },
+  async telegramDisconnect() {},
   async beloSummary() {
     throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");
   },
+  async beloAccount() {
+    return { status: "unavailable" as const, email: null, belotag: null };
+  },
   async beloConnect() {
+    throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");
+  },
+  async beloPaste() {
     throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");
   },
   async beloContacts() {
@@ -1061,6 +1212,18 @@ export const fixtureApi: Api = {
     throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");
   },
   async beloDisconnect() {},
+  async beloWriteStatus() {
+    throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");
+  },
+  async beloWriteConnect() {
+    throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");
+  },
+  async beloWritePaste() {
+    throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");
+  },
+  async beloWriteRevoke() {
+    throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");
+  },
   async vaultMoves() {
     throw new ApiError(404, "NOT_FOUND", "No disponible en la demo.");
   },
@@ -1152,7 +1315,20 @@ export const fixtureApi: Api = {
     const { split: _s, ...collection } = entered;
     return { next_cut: engine.nextCut(), collection };
   },
-  async decide(approvalId, decision) {
+  async runCutNow() {
+    throw new ApiError(403, "NOT_OWNER", "Repartir ahora es solo para tu cuenta real.");
+  },
+  async getAssistant() {
+    return { active: false, available: false, plan_total: null, accept_text: null };
+  },
+  async setAssistant() {
+    throw new ApiError(409, "ASSISTANT_UNAVAILABLE", "Las transferencias no están habilitadas para tu cuenta.");
+  },
+  async placeOrder(text) {
+    await delay(900);
+    return engine.placeOrder(text);
+  },
+  async decide(approvalId, decision, _acceptance) {
     await delay(700);
     return engine.decide(approvalId, decision);
   },
@@ -1182,9 +1358,73 @@ export const fixtureApi: Api = {
     };
     return draft;
   },
+  async getBag() {
+    await latency();
+    return bagState.view;
+  },
+  async saveBag(rule) {
+    await latency();
+    bagState.view = {
+      ...bagState.view,
+      configured: true,
+      bag: { amount: bagMoney(rule.amount_minor), amount_minor: rule.amount_minor, profile: rule.profile, frequency: rule.frequency,
+             run_at: rule.run_at, start_vault: rule.start_vault ?? null },
+    };
+    return bagState.view;
+  },
+  async removeBag() {
+    await latency();
+    bagState.view = { ...bagState.view, configured: false, bag: null };
+    return bagState.view;
+  },
+  async setBagPaused(paused) {
+    await latency();
+    bagState.view = { ...bagState.view, paused };
+    return bagState.view;
+  },
+  async demoBagNight() {
+    await latency();
+    const first = bagState.view.runs.length === 0;
+    const run: BagRun = {
+      id: `bag-${bagState.view.runs.length + 1}`, night: "2026-11-28", ran_at: iso(Date.now()), profile: "moderate", simulated: true,
+      mode: first ? "executed" : "none", reason: first ? "move" : "best_here",
+      text: first ? BAG_NIGHT_TEXT : "Esta noche no moví nada: tu bolsa ya está en «Fondo flexible», la que mejor rinde para tu perfil moderado.",
+      amount: first ? bagMoney(10_000) : null,
+      from: first ? { name: "Viaje a Rosario", currency: "USDC", rate_pct: "2.32" } : { name: "Fondo flexible", currency: "USDT", rate_pct: "3.33" },
+      to: first ? { name: "Fondo flexible", currency: "USDT", rate_pct: "3.33" } : null,
+      gain_points: first ? "1.01" : null, extra_monthly: first ? bagMoney(8) : null, fx_risk: false, awaiting_code: false,
+      status: null, reported: false,
+    };
+    const rule = bagState.view.bag ?? { amount: bagMoney(10_000), amount_minor: 10_000, profile: "moderate" as const,
+                                         frequency: "daily" as const, run_at: "03:00", start_vault: null };
+    bagState.view = { ...bagState.view, configured: true, bag: rule, location: "Fondo flexible", last: run,
+                      runs: [run, ...bagState.view.runs] };
+    return { run, report: first ? run.text : null, sent_to_telegram: false, bag: bagState.view };
+  },
+  // Las fixtures son la demo de Lucía: ya tiene plan firmado, así que el onboarding está completo y no se reabre.
+  async getOnboarding() {
+    const keys = ["belo", "income_goal", "contacts", "payments", "approval_threshold", "sign"] as const;
+    return {
+      revision: 0, mandate_version: engine.version, completed: true, intro_seen: true, belo_connected: false, belo_state: "unavailable" as const,
+      steps_done: 6, steps_total: 6,
+      next_step: null, steps: keys.map((key) => ({ key, done: true })),
+      draft: { belo_skipped: false, income_goal_minor: null, approval_threshold_minor: null, payments: [], cut_plan: "twice_monthly" },
+      rules_preview: null, issues: [], can_sign: false,
+    };
+  },
+  async saveOnboarding() {
+    throw new ApiError(409, "ONBOARDING_COMPLETED", "Tu plan ya está firmado. Cámbialo desde Plan.");
+  },
   async saveMandate({ base_version, rules }) {
     await delay(600);
     if (base_version !== engine.version) throw new ApiError(409, "MANDATE_VERSION_CONFLICT", "Tu plan cambió mientras lo editabas.");
+    const changed = rules.approval_threshold_minor !== engine.rules.approval_threshold_minor;
+    const lockedUntil = engine.thresholdSetAt === null ? 0 : engine.thresholdSetAt + THRESHOLD_COOLDOWN_MS;
+    if (changed && Date.now() < lockedUntil)
+      throw new ApiError(409, "THRESHOLD_COOLDOWN", "Tu tope solo se puede cambiar una vez cada 24 horas.", [
+        { path: "approval_threshold_minor", code: "THRESHOLD_COOLDOWN", available_at: iso(lockedUntil) },
+      ]);
+    if (engine.thresholdSetAt === null || changed) engine.thresholdSetAt = Date.now();
     engine.version += 1;
     engine.rules = structuredClone(rules);
     engine.source = "form";

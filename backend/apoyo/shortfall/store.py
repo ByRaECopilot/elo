@@ -11,6 +11,7 @@ import sqlite3
 from datetime import date, datetime
 
 from apoyo.domain import ExpectedCollection, iso
+from apoyo.domain.purge import purge_rows
 from apoyo.domain.sqlite_lock import LockedConnection
 
 _SCHEMA = """
@@ -60,3 +61,9 @@ class ShortfallStore:
 
     def mark_sent(self, space_id: str, notice_key: str, now: datetime) -> None:
         self._conn.execute("INSERT OR IGNORE INTO shortfall_notice_sent VALUES(?,?,?)", (space_id, notice_key, iso(now)))
+
+    def purge_space(self, space_id: str) -> dict[str, int]:
+        """Borrado de cuenta: los cobros esperados y los avisos ya enviados del espacio."""
+        s = (space_id,)
+        return purge_rows(self._conn, [("expected_collection", "space_id=?", s),
+                                       ("shortfall_notice_sent", "space_id=?", s)])

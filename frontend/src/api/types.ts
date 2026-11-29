@@ -54,6 +54,20 @@ export type MandateRules = {
   per_move_cap_minor: number;
   cut_schedule: CutSchedule;
   approval_window_minutes: number;
+  /** Cómo se reparte el apoyo cuando lo cobrado no alcanza; ausente = proporcional. */
+  shortfall_mode?: ShortfallMode;
+  /** «Bolsa para Elo»: lo que Elo puede mover de noche entre tus alcancías (ausente si no la fijaste). */
+  bag?: BagRule;
+};
+export type ShortfallMode = "support_prorata" | "support_by_priority" | "support_hold";
+export type BagProfile = "conservative" | "moderate" | "aggressive";
+export type BagRule = {
+  amount_minor: number;
+  profile: BagProfile;
+  frequency: "daily" | "weekly";
+  /** HH:MM en tu zona horaria. */
+  run_at: string;
+  start_vault: string | null;
 };
 export type Mandate = {
   version: number;
@@ -75,6 +89,8 @@ export type MandateView = {
   own_destinations: Destination[];
   timezone: string;
   latest_draft: StoredDraft | null;
+  /** Hasta cuándo no se puede cambiar el umbral de OK (ISO UTC); null si ya se puede. */
+  threshold_change_available_at: string | null;
 };
 
 /* 3.3 Cortes y cobros */
@@ -126,7 +142,24 @@ export type PeriodView = {
   collections: CollectionView[];
   collected: Money;
   next_cut: NextCut | null;
-  preview: { option_key: string; moves: PlannedMove[]; buffer_reserved: Money; trimmed: boolean } | null;
+  /** `moves[].required` y `buffer_required`: lo que pide el plan antes de recortar; `debit` y `buffer_reserved`, lo que se movería ahora. */
+  preview: {
+    option_key: string;
+    moves: PlannedMove[];
+    buffer_reserved: Money;
+    buffer_required: Money;
+    trimmed: boolean;
+    /** Apoyos que quedaron en 0: se muestran con requerido y proyectado 0, nunca se ejecutan. */
+    unfunded?: { move_key: string; label: string; required: Money }[];
+    /** Con faltante: qué recibiría cada beneficiario con cada forma de repartir (cálculo del planificador). */
+    by_mode?: { option_key: ShortfallMode; support: SupportShare[] }[];
+    /** Lo que este corte transfiere a otras cuentas (todo menos el ahorro a la meta propia). */
+    transfer_total?: Money;
+    /** «Asistente activo» con transferencias habilitadas: repartir mueve dinero real y pide el texto de aceptación. */
+    assisted?: boolean;
+    /** El texto exacto que la persona escribe para aceptar: «Acepto transferir XXX USDT a otras cuentas». */
+    accept_text?: string | null;
+  } | null;
   /** Vacío mientras no haya fechas de cobro esperadas o lo libre alcance: Elo no supone nada. */
   shortfall: ShortfallNotice[];
   month_progress: {
@@ -136,6 +169,17 @@ export type PeriodView = {
     obligations_covered: number;
     obligations_total: number;
   };
+};
+/** `POST /cuts/run-now` («Repartir ahora»). */
+export type RunNowResult = { outcome: CutOutcome; error_code: string | null; cut: CutRunBrief | null; next_cut: NextCut | null };
+/** `GET/PUT /assistant`: el interruptor «Asistente activo» y lo que hace falta para encenderlo. */
+export type AssistantView = {
+  active: boolean;
+  /** Datos reales de belo y transferencias habilitadas: sin ellas no se puede encender. */
+  available: boolean;
+  /** Lo que el plan mueve a otras cuentas en un mes (USD), o null si no se pudo calcular. */
+  plan_total: { amount_minor: number; currency: string } | null;
+  accept_text: string | null;
 };
 export type CutOutcome = "planned" | "no_income" | "no_mandate" | "paused" | "error";
 export type CutRunBrief = {
@@ -211,6 +255,7 @@ export type FxUsed = {
   source: "belo_public_api" | "belo_public_api_fallback" | "static_fallback" | "simulated_fixed";
   fetched_at: string | null;
 };
+export type SupportShare = { beneficiary_id: string; required: Money; projected: Money };
 export type PlannedMove = {
   move_key: string;
   kind: IntentKind;
@@ -223,6 +268,8 @@ export type PlannedMove = {
   purpose: string | null;
   /** Pago a un colaborador (propósito «proyecto»). */
   team?: boolean;
+  /** Solo en la vista previa del corte: débito que el plan pide para este movimiento antes de recortar. */
+  required?: Money;
 };
 export type Rail = {
   token: "ARGt" | "PERt" | "USDT" | "USDC";
@@ -237,6 +284,8 @@ export type Intent = {
   kind: IntentKind;
   /** Pago a un colaborador: es de tipo apoyo, pero se muestra como «Tu equipo». */
   team?: boolean;
+  /** Lo pidió la persona por chat o voz («Paga…»): siempre espera su OK y no es parte de ningún corte del plan. */
+  order?: boolean;
   status: IntentStatus;
   obligation_month: string | null;
   pay: Money;
@@ -268,6 +317,11 @@ export type Intent = {
   } | null;
   explanation: { text: string; template_id: string; rewritten_by_llm: boolean };
   created_at: string;
+  /**
+   * Solo una transferencia REAL a otra cuenta que espera tu OK: la frase exacta que hay que escribir para aprobarla
+   * («Acepto transferir 5.00 USDT a otras cuentas»). Ausente o null = no se pide.
+   */
+  transfer_acceptance?: string | null;
 };
 
 /* 3.6 Estado */
@@ -299,6 +353,20 @@ export type YieldView = {
 };
 /** De dónde salen los datos de la cuenta: el simulador, o belo real (cuenta propia vinculada, solo lectura). */
 export type DataSource = "simulated" | "belo_real";
+/** Lo que una billetera puede hacer; conjunto cerrado, el mismo del servidor (`WalletCapabilities`). */
+export type WalletCapability =
+  | "read_balances"
+  | "read_transactions"
+  | "read_vaults"
+  | "read_vault_yields"
+  | "read_contacts"
+  | "read_deposit_addresses"
+  | "write_vault_deposit"
+  | "transfer"
+  | "swap"
+  | "move_between_vaults"
+  | "card_freeze";
+
 export type AppState = {
   space_id: string;
   provider: "simulated" | "mcp";
@@ -326,11 +394,92 @@ export type AppState = {
   llm_status: "ok" | "degraded" | "disabled";
   mandate_version: number | null;
   telegram: { mode: "off" | "polling" | "webhook"; bot_username: string | null; owner_linked: boolean };
+  /** Lo que la billetera de la cuenta puede hacer hoy: cada función de la pantalla se muestra u oculta según esto. */
+  capabilities: WalletCapability[];
+  /** Lecturas que la billetera ofrece pero que sus permisos actuales no cubren: conectar o reconectar belo las habilita. */
+  capabilities_on_connect: WalletCapability[];
+  /** Avance del onboarding de Elo; null si el servidor no lo ofrece. Con `completed` el panel no muestra la tarjeta. */
+  onboarding: OnboardingSummary | null;
 };
+
+/* Onboarding de Elo (F-32) */
+export type OnboardingStepKey = "belo" | "income_goal" | "contacts" | "payments" | "approval_threshold" | "sign";
+export type OnboardingNext = "intro" | OnboardingStepKey | null;
+export type OnboardingSummary = { completed: boolean; steps_done: number; steps_total: number; next_step: OnboardingNext };
+export type PaymentKind = "support" | "obligation" | "team";
+/** Una fila de pago del borrador: el tipo decide a qué regla del plan va (apoyo, pago fijo o colaborador). */
+export type PaymentRow = {
+  id: string;
+  kind: PaymentKind;
+  beneficiary_id: string | null;
+  destination_id: string;
+  amount_minor: number;
+  currency: "PEN" | "ARS" | "USD";
+  due_day?: number | null;
+  purpose?: string | null;
+  project?: string | null;
+  label?: string | null;
+};
+export type OnboardingDraft = {
+  /** «Omitir por ahora» en el paso de conectar belo. */
+  belo_skipped: boolean;
+  income_goal_minor: number | null;
+  approval_threshold_minor: number | null;
+  payments: PaymentRow[];
+  /** Cuándo reparte: 15 y fin de mes, solo fin de mes, o un día fijo 1..28. Ausente = `"twice_monthly"`. */
+  cut_plan?: CutPlan;
+  /** «HH:MM» de todo corte (00:00–23:59). Ausente/null = 18:00. */
+  cut_time?: string | null;
+};
+export type CutPlan = "twice_monthly" | "month_end" | { monthly_day: number };
+export type BeloOnboardingState = "connected" | "skipped" | "unavailable" | "pending";
+export type OnboardingIssue = { row_id: string | null; path: string; code: string };
+export type OnboardingView = OnboardingSummary & {
+  revision: number;
+  /** Versión firmada vigente (0 = ninguna): es el `base_version` al firmar. */
+  mandate_version: number;
+  intro_seen: boolean;
+  /** belo está vinculado a esta cuenta (lectura local: no llama a belo). */
+  belo_connected: boolean;
+  /** Por qué el paso de belo está como está: `done` solo cuenta el avance, esto dice la verdad (omitido y «no disponible» no son conectado). */
+  belo_state: BeloOnboardingState;
+  steps: { key: OnboardingStepKey; done: boolean }[];
+  draft: OnboardingDraft;
+  /** Las reglas compuestas, listas para firmar tal cual; null si falta la meta, el tope o un pago. */
+  rules_preview: MandateRules | null;
+  issues: OnboardingIssue[];
+  can_sign: boolean;
+};
+export type OnboardingSave = OnboardingDraft & { base_revision: number; intro_seen: boolean };
 
 /* 3.7 Tu mes, en simple */
 export type MonthLineKey = "came_in" | "own_payments" | "team" | "support" | "saved" | "buffer" | "expenses" | "pending_ok" | "to_split";
 export type MonthLine = { key: MonthLineKey; label: string; amount: Money; sign: "+" | "-" };
+/** Dónde propone Elo poner lo ahorrado (solo propuesta: no mueve dinero). `text` ya trae el porqué y el rótulo «estimado». */
+export type SavingAdvice = {
+  kind: "goal" | "best_rate" | "create" | "connect";
+  text: string;
+  amount: Money;
+  /** La alcancía propuesta; null cuando se propone crear una. `rate_pct` es la tasa anual exacta, como string decimal. */
+  vault: { name: string; currency: string | null; rate_pct: string | null } | null;
+  /** Estimación mensual en USD; null si no se pudo leer la tasa. */
+  monthly_estimate: Money | null;
+  data_source: DataSource;
+  /** Lo leído de Twin (solo lectura, referencia de un protocolo de terceros; variable y sin garantía). Ausente o null: Twin no
+   * aplica. `available: false`: no se pudo leer y no hay cifras (el texto lo dice). Los porcentajes son strings decimales. */
+  twin?: {
+    available: boolean;
+    token: string | null;
+    vault_apy_pct: string | null;
+    market_apy_pct: string | null;
+    lent_share_pct: string | null;
+    /** Costo de cambiar en el pool de Curve (solo la ida, sin retiro de belo ni gas); null si no se leyó o no es positivo. */
+    pool_cost_pct: string | null;
+    read_at: string | null;
+    source: "twin_arbitrum_readonly";
+  } | null;
+};
+
 export type MonthInSimple = {
   month: string;
   came_in: Money;
@@ -353,6 +502,7 @@ export type MonthInSimple = {
   proposal_mode: boolean;
   lines: MonthLine[];
   yield: YieldView | null;
+  saving_advice?: SavingAdvice | null;
   support_by_purpose: { purpose: string; beneficiary: string; pay: Money; debit: Money }[];
   team_payments?: { purpose: string; beneficiary: string; pay: Money; debit: Money }[];
   text: string;
@@ -413,6 +563,7 @@ export type BeloTx = {
   currency: string | null;
   description: string | null;
 };
+export type { BeloWriteStatus } from "../lib/beloWrite";
 export type BeloVault = { name: string; balance: string | null; currency: string | null; rate: string | null };
 export type BeloSummary =
   | { connected: false; reauth: boolean }
@@ -445,6 +596,13 @@ export type BeloTxDetail = {
   status_label: string;
 };
 export type BeloTxRead = { status: BeloReadStatus; transaction?: BeloTxDetail };
+
+/** A qué cuenta de belo está vinculado el espacio. Mismo hecho que el onboarding (vínculo de lectura activo); `email` y `belotag` solo si belo los da. */
+export type BeloAccount = {
+  status: "ok" | "not_connected" | "reauth" | "unavailable";
+  email: string | null;
+  belotag: string | null;
+};
 
 export type SessionKind = "demo" | "owner";
 export type SessionInfo = { space_id: string; csrf_token: string; kind: SessionKind };
@@ -502,3 +660,64 @@ export type VaultMovesOverview = {
   first_time_cap_minor: number;
 };
 
+
+/** Qué le responde Elo a una orden: `approval` queda armada y espera el OK; `proposed` es solo propuesta (belo real); `blocked`
+ * la frenó el guardián; `new_account` pide registrar la cuenta; `asked` falta un dato; `unavailable` no se pudo leer. */
+export type OrderKind = "approval" | "proposed" | "blocked" | "new_account" | "asked" | "unavailable";
+export type OrderReply = {
+  kind: OrderKind;
+  message: string;
+  /** Verdadero si hay que llevar a la persona a registrar la cuenta con su palabra secreta. */
+  register: boolean;
+  intent: Intent | null;
+};
+
+/* 3.x Bolsa para Elo */
+export type BagVault = { name: string; currency: string | null; rate_pct: string | null };
+export type BagRun = {
+  id: string;
+  /** Noche a la que pertenece (YYYY-MM-DD, día local). */
+  night: string;
+  ran_at: string;
+  /** `executed` (demo, simulada) · `proposed` (cuenta con belo: espera tu código) · `none` · `no_data`. */
+  mode: "executed" | "proposed" | "none" | "no_data";
+  reason: string;
+  /** Explicación lista para mostrar: la misma que recibes por Telegram cuando hubo movimiento. */
+  text: string;
+  profile: BagProfile;
+  simulated: boolean;
+  amount: Money | null;
+  from: BagVault | null;
+  to: BagVault | null;
+  gain_points: string | null;
+  extra_monthly: Money | null;
+  fx_risk: boolean;
+  awaiting_code: boolean;
+  status: string | null;
+  reported: boolean;
+};
+export type BagProfileInfo = {
+  key: BagProfile;
+  title: string;
+  summary: string;
+  min_gain_points: string;
+  min_gain_other_currency_points: string | null;
+};
+export type BagView = {
+  has_plan: boolean;
+  configured: boolean;
+  bag: { amount: Money; amount_minor: number; profile: BagProfile; frequency: "daily" | "weekly"; run_at: string; start_vault: string | null } | null;
+  /** `simulated` (demo: la noche se ejecuta simulada) · `proposal` (belo real: solo propone) · `unlinked` (sin belo). */
+  mode: "simulated" | "proposal" | "unlinked";
+  paused: boolean;
+  agent_paused: boolean;
+  global_kill_switch: boolean;
+  location: string | null;
+  timezone: string;
+  next_run: string | null;
+  profiles: BagProfileInfo[];
+  risk_line: string;
+  last: BagRun | null;
+  runs: BagRun[];
+};
+export type BagNight = { run: BagRun; report: string | null; sent_to_telegram: boolean; bag: BagView };

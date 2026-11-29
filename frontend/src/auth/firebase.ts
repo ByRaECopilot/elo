@@ -75,7 +75,14 @@ async function run(fn: () => Promise<unknown>): Promise<boolean> {
 }
 
 /** Cada método devuelve false si la persona cerró la ventana sin elegir; lanza `AuthFlowError` si falla. */
-export const signInWithGoogle = () => run(() => signInWithPopup(getFirebaseAuth(), new GoogleAuthProvider()));
+/** `select_account` hace que Google muestre siempre la lista de cuentas: sin él entra solo con la última usada y no
+ *  hay forma de cambiar de cuenta. */
+export const signInWithGoogle = () =>
+  run(() => {
+    const p = new GoogleAuthProvider();
+    p.setCustomParameters({ prompt: "select_account" });
+    return signInWithPopup(getFirebaseAuth(), p);
+  });
 export const signInWithApple = () =>
   run(() => {
     const p = new OAuthProvider("apple.com");

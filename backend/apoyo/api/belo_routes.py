@@ -13,9 +13,12 @@ from collections.abc import Awaitable, Callable
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, Field
 
-from apoyo.belo.mcp_link import BeloLink, BeloLinkError, PermissionMissing, ReauthRequired, SiteNotEnabled
+from apoyo.belo.mcp_link import READ_ONLY_SCOPE, WRITE_STATE_PREFIX, BeloLink, BeloLinkError, PermissionMissing, ReauthRequired, SiteNotEnabled, StateInvalid
+from apoyo.belo.paste import MAX_URL, PasteError, parse_pasted
 from apoyo.belo.real import RealBelo
+from apoyo.domain.ports import WriteScopeRejected
 
 from .deps import ApiError, SessionCtx, container_of, require_session, require_session_csrf
 
@@ -23,9 +26,14 @@ log = logging.getLogger("apoyo.belo_link")
 router = APIRouter(prefix="/api/v1/belo")
 
 UNAVAILABLE = "No pude leer tu belo ahora."
-SITE_NOT_ENABLED = "belo todavía no habilita este sitio para la conexión directa."
+SITE_NOT_ENABLED = ("belo todavía no aprobó este sitio para conectarse directo. Prueba todo con la demo de Lucía "
+                    "mientras tanto.")
+PASTE_STATE_INVALID = ("La conexión que empezaste venció, ya se usó o es de otra sesión. Pulsa «Conectar belo» y "
+                       "vuelve a aprobar.")
+PASTE_EXCHANGE_FAILED = "belo no aceptó el código. Pulsa «Conectar belo», aprueba otra vez y pega la dirección nueva."
 _NONCE_MAX_AGE = 600
 _DONE = "/?belo={}#/panel"
+_WRITE_DONE = "/?belo=write_{}#/panel"
 _REF_RE = re.compile(r"^[A-Za-z0-9_.:\-]{1,120}$")
 _SEARCH_MAX = 60
 
@@ -50,6 +58,9 @@ def _rate(request: Request, ctx: SessionCtx, bucket: str, limit: int) -> None:
 @router.get("/connect")
 async def connect(request: Request, response: Response, ctx: SessionCtx = Depends(require_session)) -> dict:
     link = owner_link(request, ctx)
+    if link.paste_mode and not link.paste_permitted(ctx.space_id):     # fuera de la lista: como un sitio no habilitado
+        log.info("belo_connect_failed paste_not_permitted")
+        raise ApiError(503, "BELO_SITE_NOT_ENABLED", SITE_NOT_ENABLED)
     _rate(request, ctx, "connect", 10)
     try:
         url, nonce = await link.start(ctx.space_id)
@@ -59,10 +70,41 @@ async def connect(request: Request, response: Response, ctx: SessionCtx = Depend
     except Exception as exc:  # noqa: BLE001
         log.warning("belo_connect_failed %s", type(exc).__name__)
         raise ApiError(502, "BELO_UNAVAILABLE", UNAVAILABLE) from None
+    if link.paste_mode:                                  # la vuelta la liga la sesión al pegarla: sin cookie de navegador
+        return {"url": url, "mode": "paste", "read_only": READ_ONLY_SCOPE}
     c = container_of(request)
     response.set_cookie(_nonce_cookie(request), nonce, max_age=_NONCE_MAX_AGE, path="/", secure=c.settings.cookie_secure,
                         httponly=True, samesite="lax")
-    return {"url": url}
+    return {"url": url, "mode": "direct", "read_only": READ_ONLY_SCOPE}
+
+
+class PasteIn(BaseModel):
+    url: str = Field(max_length=MAX_URL)
+
+
+@router.post("/paste")
+async def paste(body: PasteIn, request: Request, ctx: SessionCtx = Depends(require_session_csrf)) -> dict:
+    """Vincula la cuenta con la dirección de vuelta que la persona copió de belo. Ni la dirección, ni el code, ni los
+    tokens llegan al log ni a un mensaje de error: el motivo del rechazo es solo un código estable."""
+    link = owner_link(request, ctx)
+    if not link.paste_mode or not link.paste_permitted(ctx.space_id):
+        raise ApiError(404, "NOT_FOUND", "No disponible.")
+    _rate(request, ctx, "paste", 10)
+    try:
+        pasted = parse_pasted(body.url)
+    except PasteError as exc:
+        log.info("belo_paste_rejected %s", exc.code)
+        raise ApiError(400, exc.code, exc.message) from None
+    try:
+        await link.complete_pasted(ctx.space_id, pasted.state, pasted.code)
+    except StateInvalid:
+        log.info("belo_paste_rejected state")
+        raise ApiError(400, "BELO_PASTE_STATE_INVALID", PASTE_STATE_INVALID) from None
+    except Exception as exc:  # noqa: BLE001 — el motivo va al log del servidor (solo el tipo), nunca al cliente
+        log.warning("belo_paste_failed %s", type(exc).__name__)
+        raise ApiError(502, "BELO_PASTE_EXCHANGE_FAILED", PASTE_EXCHANGE_FAILED) from None
+    log.info("belo_connected")
+    return {"connected": True}
 
 
 @router.get("/callback")
@@ -73,6 +115,8 @@ async def callback(request: Request, code: str = "", state: str = "", error: str
         raise ApiError(404, "NOT_FOUND", "No disponible.")
     ok = False
     nonce = request.cookies.get(_nonce_cookie(request), "")
+    if state.startswith(WRITE_STATE_PREFIX):
+        return await _write_callback(request, code, state, nonce, error)
     if code and state and nonce and not error and len(code) <= 2048 and len(state) <= 256:
         try:
             space_id = await link.complete(state, nonce, code)
@@ -92,6 +136,39 @@ async def callback(request: Request, code: str = "", state: str = "", error: str
     return redirect
 
 
+async def _write_callback(request: Request, code: str, state: str, nonce: str, error: str) -> RedirectResponse:
+    """La vuelta del permiso de ESCRITURA en modo redirect, por la misma dirección que la lectura (la que belo aprobó). El
+    `state` (prefijo propio, un solo uso, 5 min) y la cookie de este navegador atan la vuelta a la persona que la pidió; como la
+    cookie de sesión no viaja, la compuerta se vuelve a comprobar con el espacio guardado ANTES de canjear el code."""
+    c = container_of(request)
+    link, access, ok = c.belo_link, c.write_access, False
+    if (link is not None and access is not None and not link.paste_mode and code and nonce and not error
+            and len(code) <= 2048 and len(state) <= 256):
+        try:
+            pending = link.take_write_pending(state, nonce)
+            sid = pending.space_id
+            row = c.ledger.space(sid)
+            wanted = access.wanted_scope(sid)
+            if (row is None or row["kind"] != "owner" or not link.write_permitted(sid) or not link.is_connected(sid)
+                    or not wanted or set(wanted.split()) != set((pending.scope or "").split())):
+                raise BeloLinkError("la compuerta de escritura ya no pasa para este espacio")
+            tokens = await link.complete_write_redirect(pending, code)
+            if not await link.same_account(sid, str(tokens.get("access_token") or "")):
+                raise BeloLinkError("la cuenta del permiso de escritura no es la del vínculo de lectura")
+            access.save(sid, tokens)
+            ok = True
+            log.info("belo_write_linked")
+        except WriteScopeRejected:
+            log.warning("belo_write_scope_rejected")
+        except Exception as exc:  # noqa: BLE001 — el motivo va al log del servidor, nunca a la URL ni al usuario
+            log.warning("belo_write_callback_failed %s", type(exc).__name__)
+    else:
+        log.info("belo_write_callback_rejected has_code=%s has_nonce=%s error=%s", bool(code), bool(nonce), bool(error))
+    redirect = RedirectResponse(_WRITE_DONE.format("ok" if ok else "error"), status_code=303)
+    redirect.delete_cookie(_nonce_cookie(request), path="/", secure=c.settings.cookie_secure, httponly=True, samesite="lax")
+    return redirect
+
+
 @router.get("/summary")
 async def summary(request: Request, ctx: SessionCtx = Depends(require_session)) -> dict:
     link = owner_link(request, ctx)
@@ -107,10 +184,36 @@ async def summary(request: Request, ctx: SessionCtx = Depends(require_session)) 
         raise ApiError(502, "BELO_UNAVAILABLE", UNAVAILABLE) from None
 
 
+@router.get("/account")
+async def account(request: Request, ctx: SessionCtx = Depends(require_session)) -> dict:
+    """A qué cuenta de belo está vinculado el espacio, con un estado que la pantalla entiende sin excepciones: `unavailable` (el
+    servidor no ofrece belo o el espacio no es owner), `not_connected`, `reauth` o `ok`. Misma verdad que el onboarding: conectado
+    es que exista el vínculo de lectura. `email` es siempre null: el MCP de belo no lo expone. `belotag` es null si belo no lo da."""
+    c = container_of(request)
+    space = c.ledger.space(ctx.space_id)
+    link = c.belo_link
+    if link is None or space is None or space["kind"] != "owner":
+        return {"status": "unavailable", "email": None, "belotag": None}
+    if not link.is_connected(ctx.space_id):
+        return {"status": "not_connected", "email": None, "belotag": None}
+    _rate(request, ctx, "account", 30)
+    try:
+        who = await link.account(ctx.space_id)
+    except ReauthRequired:
+        return {"status": "reauth", "email": None, "belotag": None}
+    return {"status": "ok", "email": None, "belotag": who["belotag"]}
+
+
 @router.post("/disconnect")
 async def disconnect(request: Request, ctx: SessionCtx = Depends(require_session_csrf)) -> dict:
     owner_link(request, ctx).disconnect(ctx.space_id)
-    return {"connected": False}
+    # Desconectar la lectura también quita el permiso de escritura: no queda un token capaz de mover dinero tras una
+    # pantalla que dice «Elo solo lee».
+    access = container_of(request).write_access
+    revoked = access.revoke(ctx.space_id) if access is not None else False
+    if revoked:
+        log.info("belo_write_revoked_with_read")
+    return {"connected": False, **({"write_revoked": True} if revoked else {})}
 
 
 # ---------------------------------------------------------------------------------------------------- lectura ampliada

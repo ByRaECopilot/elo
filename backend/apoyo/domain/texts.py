@@ -19,5 +19,9 @@ RULE_TEXT: dict[str, str] = {
     t.INSUFFICIENT_AFTER_OBLIGATIONS: "Si lo envío, no alcanzan tus pagos propios del mes.",
     t.FX_QUOTE_UNAVAILABLE: "No tengo una cotización confiable; no cambio a ciegas.",
     t.NEEDS_APPROVAL_ABOVE_THRESHOLD: "Supera tu umbral de {threshold}: necesita tu OK.",
+    t.NEEDS_APPROVAL_ORDER: "Lo pediste tú y todo pedido espera tu OK.",
     t.WITHIN_MANDATE: "Está dentro del plan que firmaste.",
 }
+
+# Con el tope mensual en 0 (nada cobrado y repartido todavía en el mes) la frase de la regla dice cuál es el problema.
+SUPPORT_CAP_ZERO_TEXT = "Tu tope de apoyo del mes es 0: necesitas un cobro primero."

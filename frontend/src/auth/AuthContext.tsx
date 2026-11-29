@@ -2,6 +2,10 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { api } from "../api";
 import { setAuthBridge } from "../api/http";
 import type { SessionKind } from "../api/types";
+import { clearOnboardingSession } from "../lib/onboardingSession";
+import { clearDepositsCache } from "../components/CobraEnBelo";
+import { isLandingHash } from "../lib/landing";
+import { LandingScreen } from "../screens/LandingScreen";
 import { LoginScreen } from "../screens/LoginScreen";
 import {
   appleEnabled,
@@ -51,9 +55,14 @@ export function AuthGate({ children }: { children: ReactNode }) {
   const [kind, setKind] = useState<SessionKind | null>(() => api.sessionKind());
   const [email, setEmail] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // La raíz muestra siempre la landing primero (aunque haya sesión guardada); «Entrar» la cierra y, si lo que había era una
+  // demo, lleva al acceso (`forceLogin`) en vez de seguir en la demo.
+  const [landing, setLanding] = useState(() => isLandingHash(location.hash));
+  const [forceLogin, setForceLogin] = useState(false);
   const alive = useRef(true);
 
   const enter = useCallback((k: SessionKind) => {
+    setForceLogin(false);
     setKind(k);
     setEmail(k === "owner" ? currentEmail() : null);
     setNotice(null);
@@ -107,6 +116,7 @@ export function AuthGate({ children }: { children: ReactNode }) {
         await firebaseSignOut().catch(() => {});
         await api.enterDemo();
         enter("demo");
+        setLanding(false);
       },
       async signInGoogle() {
         if (await signInWithGoogle()) await exchange();
@@ -125,21 +135,43 @@ export function AuthGate({ children }: { children: ReactNode }) {
       },
       async signOut() {
         await Promise.all([firebaseSignOut().catch(() => {}), api.logout()]);
+        clearOnboardingSession();
+        clearDepositsCache();
         setKind(null);
         setEmail(null);
         setNotice(null);
         setStatus("out");
+        setForceLogin(false);
+        setLanding(true);
         location.hash = "";
       },
     }),
     [kind, email, enter, exchange],
   );
 
-  if (status === "checking") return <div aria-busy="true" aria-label="Cargando" className="h-dvh bg-bg" />;
-  if (status === "out")
+  if (landing)
     return (
       <Ctx.Provider value={value}>
-        <LoginScreen notice={notice} />
+        <LandingScreen
+          onEnter={() => {
+            setLanding(false);
+            setForceLogin(authEnabled && status === "in" && kind !== "owner");
+          }}
+        />
+      </Ctx.Provider>
+    );
+  if (status === "checking") return <div aria-busy="true" aria-label="Cargando" className="h-dvh bg-bg" />;
+  if (status === "out" || forceLogin)
+    return (
+      <Ctx.Provider value={value}>
+        <LoginScreen
+          notice={notice}
+          onBack={() => {
+            setForceLogin(false);
+            setLanding(true);
+            location.hash = "";
+          }}
+        />
       </Ctx.Provider>
     );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

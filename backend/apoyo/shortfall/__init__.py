@@ -37,9 +37,9 @@ def _next_month(year: int, month: int) -> tuple[int, int]:
 class ShortfallService:
     def __init__(self, ledger: Ledger, store: ShortfallStore, prices: PriceFeed, notifier: Notifier, settings: Settings,
                  clock: Callable[[], datetime], read_balance: Callable[[str], Awaitable[int | None]],
-                 is_real: Callable[[str], bool]) -> None:
+                 in_proposal_mode: Callable[[str], bool]) -> None:
         self._ledger, self.store, self._prices, self._notifier = ledger, store, prices, notifier
-        self._settings, self._clock, self._read_balance, self._is_real = settings, clock, read_balance, is_real
+        self._settings, self._clock, self._read_balance, self._in_proposal_mode = settings, clock, read_balance, in_proposal_mode
 
     # ------------------------------------------------------------------ insumos
     def _today(self, space_id: str) -> date:
@@ -101,7 +101,7 @@ class ShortfallService:
     async def views(self, space_id: str) -> list[dict]:
         """Los avisos vigentes tal como los ve el panel (`period.shortfall`)."""
         found, reserve = await self.shortfalls(space_id)
-        today, proposal = self._today(space_id), self._is_real(space_id)
+        today, proposal = self._today(space_id), self._in_proposal_mode(space_id)
         return [self._view(s, today, proposal, reserve) for s in found]
 
     @staticmethod
@@ -119,7 +119,7 @@ class ShortfallService:
         """Avisa por Telegram de cada faltante cuyo pago vence en `shortfall_notice_days` días o menos. Una sola vez por
         faltante: sin chat vinculado no se marca (se avisará cuando lo haya); con chat, un envío fallido tampoco se repite."""
         found, reserve = await self.shortfalls(space_id)
-        today, proposal, sent = self._today(space_id), self._is_real(space_id), 0
+        today, proposal, sent = self._today(space_id), self._in_proposal_mode(space_id), 0
         for s in found:
             if (s.payment.due_on - today).days > self._settings.shortfall_notice_days or self.store.was_sent(space_id, s.key):
                 continue

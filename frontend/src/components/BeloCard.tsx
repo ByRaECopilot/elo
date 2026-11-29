@@ -6,9 +6,8 @@ import { useAuth } from "../auth/AuthContext";
 import { fmtDecimal } from "../lib/format";
 import { Button } from "./Button";
 import { Skeleton } from "./feedback";
-import { useToast } from "./Toast";
 
-type View = { kind: "loading" } | { kind: "hidden" } | { kind: "error" } | { kind: "ready"; data: BeloSummary };
+type View = { kind: "loading" } | { kind: "hidden" } | { kind: "error" } | { kind: "ready"; data: Extract<BeloSummary, { connected: true }> };
 
 const TYPE_LABEL: Record<string, string> = {
   deposit: "Depósito",
@@ -29,30 +28,19 @@ function when(iso: string | null): string {
   return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("es", { day: "numeric", month: "short" }).replace(".", "");
 }
 
-/** Lee `?belo=ok|error` que deja el callback y lo quita de la URL, conservando el hash de la ruta. */
-function takeReturnFlag(): "ok" | "error" | null {
-  const url = new URL(window.location.href);
-  const v = url.searchParams.get("belo");
-  if (v !== "ok" && v !== "error") return null;
-  url.searchParams.delete("belo");
-  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
-  return v;
-}
-
 /**
- * «Tu belo»: lectura real (solo lectura) de la cuenta de belo vía MCP. Solo existe para cuentas owner: en la demo
- * el servidor responde 404 y la tarjeta no se dibuja.
+ * «Tu belo»: lectura real (solo lectura) de la cuenta de belo vía MCP. Solo existe para cuentas owner con belo conectado:
+ * en la demo el servidor responde 404 y sin conexión no hay nada que mostrar. Conectar, desconectar y el permiso para
+ * operar viven en Configuración (`BeloSettingsCard`).
  */
 export function BeloCard() {
   const { kind } = useAuth();
-  const toast = useToast();
   const [view, setView] = useState<View>({ kind: "loading" });
-  const [working, setWorking] = useState(false);
-  const [siteBlocked, setSiteBlocked] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      setView({ kind: "ready", data: await api.beloSummary() });
+      const data = await api.beloSummary();
+      setView(data.connected ? { kind: "ready", data } : { kind: "hidden" });
     } catch (e) {
       const gone = e instanceof ApiError && (e.status === 404 || e.status === 403 || e.status === 401);
       setView(gone ? { kind: "hidden" } : { kind: "error" });
@@ -60,41 +48,10 @@ export function BeloCard() {
   }, []);
 
   useEffect(() => {
-    if (kind !== "owner") return;
-    const flag = takeReturnFlag();
-    if (flag === "ok") toast("belo conectado, solo lectura. Elo no puede mover tu dinero desde aquí.");
-    if (flag === "error") toast("No pude conectar tu belo. No se movió nada de tu dinero.");
-    void load();
-  }, [kind, load, toast]);
+    if (kind === "owner") void load();
+  }, [kind, load]);
 
   if (kind !== "owner" || view.kind === "hidden") return null;
-
-  async function connect() {
-    if (working) return;
-    setWorking(true);
-    try {
-      const { url } = await api.beloConnect();
-      window.location.assign(url);
-    } catch (e) {
-      if (e instanceof ApiError && e.code === "BELO_SITE_NOT_ENABLED") setSiteBlocked(true);
-      else toast("No pude abrir belo ahora. Intenta de nuevo en un momento.");
-      setWorking(false);
-    }
-  }
-
-  async function disconnect() {
-    if (working) return;
-    setWorking(true);
-    try {
-      await api.beloDisconnect();
-      toast("Desconectaste tu belo.");
-      await load();
-    } catch {
-      toast("No pude desconectar ahora. Intenta de nuevo.");
-    } finally {
-      setWorking(false);
-    }
-  }
 
   return (
     <section aria-label="Tu belo" className="rounded-lg border border-border bg-surface p-4 shadow-card md:p-5">
@@ -114,35 +71,9 @@ export function BeloCard() {
         </div>
       )}
 
-      {view.kind === "ready" && !view.data.connected && (
+      {view.kind === "ready" && (
         <>
-          <p className="mt-2 t-small text-muted">
-            {view.data.reauth
-              ? "Tu conexión con belo caducó. Vuelve a conectarla para ver tus datos."
-              : "Conecta tu cuenta para ver aquí tu saldo, tus últimos movimientos y tus alcancías. Elo solo lee: no puede mover tu dinero."}
-          </p>
-          {siteBlocked && (
-            <p className="mt-3 t-small" role="status">
-              La conexión directa desde la web todavía espera que belo habilite este sitio. Ya se lo pedimos. Mientras tanto, prueba
-              todo con la demo de Lucía.
-            </p>
-          )}
-          <Button
-            className="mt-3"
-            disabled={siteBlocked}
-            icon={<Landmark size={16} aria-hidden />}
-            loading={working}
-            loadingText="Abriendo belo…"
-            onClick={() => void connect()}
-          >
-            Conectar belo
-          </Button>
-        </>
-      )}
-
-      {view.kind === "ready" && view.data.connected && (
-        <>
-          <p className="mt-1 t-caption text-muted">Datos reales de belo (solo lectura)</p>
+          <p className="mt-1 t-caption text-muted">Datos reales de tu belo</p>
 
           <h3 className="mt-3 t-small font-semibold text-muted">Saldo disponible</h3>
           <ul className="mt-1 divide-y divide-border">
@@ -199,10 +130,6 @@ export function BeloCard() {
               ))}
             </ul>
           )}
-
-          <Button variant="ghost" compact className="mt-4" loading={working} loadingText="Desconectando…" onClick={() => void disconnect()}>
-            Desconectar
-          </Button>
         </>
       )}
     </section>

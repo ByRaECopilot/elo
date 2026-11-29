@@ -456,3 +456,164 @@ def test_el_puente_no_acepta_una_entrada_que_no_es_json(tmp_path):
     out = io.StringIO()
     assert run(["import-write", "--space-id", SPACE], paths, io.StringIO("tok-SECRETO-sin-json"), out, now=NOW) == 1
     assert "SECRETO" not in out.getvalue()
+
+
+# ============================================================================================ vínculo de descubrimiento
+DISCOVERY_SCOPE = "account:read transfers:write pix:write"
+
+
+def test_el_vinculo_de_descubrimiento_guarda_los_scopes_reales_cifrado_y_sin_refresh_token(tmp_path):
+    store = MovesStore(str(tmp_path / "m.sqlite"))
+    cipher = WriteTokenCipher(WRITE_KEY)
+    import_write_link(store, cipher, SPACE, {"access_token": "tok-real", "refresh_token": "REFRESH-SECRETO",
+                                             "expires_in": 3600, "scope": DISCOVERY_SCOPE}, NOW, discovery=True)
+    row = store.link(SPACE)
+    assert row["scope"] == "account:read pix:write transfers:write" and "tok-real" not in row["tokens_enc"]
+    assert cipher.decrypt(row["tokens_enc"]).keys() == {"access_token", "expires_at"}
+    blobs = b"".join(p.read_bytes() for p in tmp_path.glob("m.sqlite*"))
+    assert b"tok-real" not in blobs and b"REFRESH-SECRETO" not in blobs
+
+
+@pytest.mark.parametrize("scope", ["", "   ", "a; DROP TABLE x", "x" * 65, " ".join(f"s:{i}" for i in range(25)), "ñandú:read"])
+def test_el_descubrimiento_rechaza_scopes_con_forma_invalida(tmp_path, scope):
+    store = MovesStore(str(tmp_path / "m.sqlite"))
+    with pytest.raises(LinkImportError):
+        import_write_link(store, WriteTokenCipher(WRITE_KEY), SPACE,
+                          {"access_token": "t", "expires_in": 3600, "scope": scope}, NOW, discovery=True)
+    assert store.link(SPACE) is None
+
+
+def test_sin_discovery_los_scopes_reales_siguen_rechazados(tmp_path):
+    store = MovesStore(str(tmp_path / "m.sqlite"))
+    with pytest.raises(LinkImportError):
+        import_write_link(store, WriteTokenCipher(WRITE_KEY), SPACE,
+                          {"access_token": "t", "expires_in": 3600, "scope": DISCOVERY_SCOPE}, NOW)
+    assert store.link(SPACE) is None
+
+
+def test_el_puente_importa_con_discovery_y_sin_la_bandera_lo_rechaza(tmp_path):
+    paths = Paths(_operator_db(tmp_path), str(tmp_path / "m.sqlite"), WRITE_KEY)
+    payload = json.dumps({"tokens": {"access_token": "tok-real", "expires_in": 3600, "scope": DISCOVERY_SCOPE}})
+    out = io.StringIO()
+    assert run(["import-write", "--space-id", SPACE], paths, io.StringIO(payload), out, now=NOW) == 1
+    assert MovesStore(paths.moves_db_path).link(SPACE) is None
+    out = io.StringIO()
+    assert run(["import-write", "--space-id", SPACE, "--discovery"], paths, io.StringIO(payload), out, now=NOW) == 0
+    assert out.getvalue().strip() == "vinculado" and "tok-real" not in out.getvalue()
+    assert MovesStore(paths.moves_db_path).link(SPACE)["scope"] == "account:read pix:write transfers:write"
+
+
+# ============================================================================================ vínculo de transferencias
+TRANSFERS_SCOPE = "account:read transactions:read transfers:read transfers:initiate"
+
+
+def test_el_vinculo_de_transferencias_guarda_los_cuatro_permisos(tmp_path):
+    store = MovesStore(str(tmp_path / "m.sqlite"))
+    import_write_link(store, WriteTokenCipher(WRITE_KEY), SPACE,
+                      {"access_token": "t", "expires_in": 3600, "scope": TRANSFERS_SCOPE}, NOW, transfers=True)
+    assert store.link(SPACE)["scope"] == "account:read transactions:read transfers:initiate transfers:read"
+
+
+@pytest.mark.parametrize("scope", [TRANSFERS_SCOPE + " pix:write", TRANSFERS_SCOPE + " swaps:execute",
+                                   "account:read transfers:read", "vaults:read vaults:write", TRANSFERS_SCOPE + " offline_access"])
+def test_el_vinculo_de_transferencias_rechaza_pix_swap_y_lo_que_no_trae_transfers_initiate(tmp_path, scope):
+    store = MovesStore(str(tmp_path / "m.sqlite"))
+    with pytest.raises(LinkImportError):
+        import_write_link(store, WriteTokenCipher(WRITE_KEY), SPACE,
+                          {"access_token": "t", "expires_in": 3600, "scope": scope}, NOW, transfers=True)
+    assert store.link(SPACE) is None and [e["kind"] for e in store.link_events(SPACE)] == ["scope_rejected"]
+
+
+@pytest.mark.parametrize("scope", ["transfers:initiate pix:write", "transfers:initiate swaps:execute", TRANSFERS_SCOPE])
+def test_sin_discovery_pix_y_swap_no_entran_y_transfers_tampoco_por_la_via_de_alcancias(tmp_path, scope):
+    store = MovesStore(str(tmp_path / "m.sqlite"))
+    with pytest.raises(LinkImportError):
+        import_write_link(store, WriteTokenCipher(WRITE_KEY), SPACE,
+                          {"access_token": "t", "expires_in": 3600, "scope": scope}, NOW)
+    assert store.link(SPACE) is None
+
+
+def test_discovery_y_transfers_se_excluyen(tmp_path):
+    store = MovesStore(str(tmp_path / "m.sqlite"))
+    with pytest.raises(LinkImportError):
+        import_write_link(store, WriteTokenCipher(WRITE_KEY), SPACE,
+                          {"access_token": "t", "expires_in": 3600, "scope": TRANSFERS_SCOPE}, NOW,
+                          discovery=True, transfers=True)
+
+
+def test_el_puente_importa_con_transfers_y_rechaza_pix_aunque_traiga_transfers_initiate(tmp_path):
+    paths = Paths(_operator_db(tmp_path), str(tmp_path / "m.sqlite"), WRITE_KEY)
+    ok = json.dumps({"tokens": {"access_token": "tok-real", "expires_in": 3600, "scope": TRANSFERS_SCOPE}})
+    bad = json.dumps({"tokens": {"access_token": "tok-real", "expires_in": 3600, "scope": TRANSFERS_SCOPE + " pix:write"}})
+    out = io.StringIO()
+    assert run(["import-write", "--space-id", SPACE, "--transfers"], paths, io.StringIO(bad), out, now=NOW) == 1
+    assert MovesStore(paths.moves_db_path).link(SPACE) is None and "tok-real" not in out.getvalue()
+    assert run(["import-write", "--space-id", SPACE, "--transfers"], paths, io.StringIO(ok), io.StringIO(), now=NOW) == 0
+    out = io.StringIO()
+    assert run(["import-write", "--space-id", SPACE, "--transfers", "--discovery"], paths, io.StringIO(ok), out, now=NOW) == 1
+    assert "excluye" in out.getvalue()
+
+
+# ============================================================================================ vínculo de cambios (swaps)
+SWAPS_SCOPE = "account:read transactions:read swaps:execute"
+BOTH_SCOPE = "account:read transactions:read transfers:read transfers:initiate swaps:execute"
+
+
+def test_el_vinculo_de_cambios_guarda_solo_sus_tres_permisos(tmp_path):
+    store = MovesStore(str(tmp_path / "m.sqlite"))
+    import_write_link(store, WriteTokenCipher(WRITE_KEY), SPACE,
+                      {"access_token": "t", "expires_in": 3600, "scope": SWAPS_SCOPE}, NOW, swaps=True)
+    assert store.link(SPACE)["scope"] == "account:read swaps:execute transactions:read"
+
+
+def test_transferencias_y_cambios_combinados_admiten_la_union_y_nada_mas(tmp_path):
+    store = MovesStore(str(tmp_path / "m.sqlite"))
+    import_write_link(store, WriteTokenCipher(WRITE_KEY), SPACE,
+                      {"access_token": "t", "expires_in": 3600, "scope": BOTH_SCOPE}, NOW, transfers=True, swaps=True)
+    assert "swaps:execute" in store.link(SPACE)["scope"] and "transfers:initiate" in store.link(SPACE)["scope"]
+
+
+@pytest.mark.parametrize("scope,transfers,swaps", [
+    (SWAPS_SCOPE + " pix:write", False, True),
+    (SWAPS_SCOPE + " transfers:initiate", False, True),             # un vínculo de solo cambios no trae transferencias
+    ("account:read transactions:read", False, True),                 # sin swaps:execute
+    (SWAPS_SCOPE, True, False),                                      # un vínculo de solo transferencias no trae swaps
+    (BOTH_SCOPE + " pix:write", True, True),
+    (BOTH_SCOPE.replace(" swaps:execute", ""), True, True),          # pidió los dos y falta el de cambiar
+    (SWAPS_SCOPE + " offline_access", False, True),
+    (SWAPS_SCOPE + " vaults:write", False, True)])
+def test_los_vinculos_de_ordenes_rechazan_todo_lo_que_no_pidieron_y_dejan_constancia(tmp_path, scope, transfers, swaps):
+    store = MovesStore(str(tmp_path / "m.sqlite"))
+    with pytest.raises(LinkImportError):
+        import_write_link(store, WriteTokenCipher(WRITE_KEY), SPACE,
+                          {"access_token": "t", "expires_in": 3600, "scope": scope}, NOW, transfers=transfers, swaps=swaps)
+    assert store.link(SPACE) is None and [e["kind"] for e in store.link_events(SPACE)] == ["scope_rejected"]
+
+
+def test_sin_modo_swap_execute_no_entra_por_la_via_de_alcancias_ni_la_de_transferencias(tmp_path):
+    store = MovesStore(str(tmp_path / "m.sqlite"))
+    for kw in ({}, {"transfers": True}):
+        with pytest.raises(LinkImportError):
+            import_write_link(store, WriteTokenCipher(WRITE_KEY), SPACE,
+                              {"access_token": "t", "expires_in": 3600, "scope": SWAPS_SCOPE}, NOW, **kw)
+    assert store.link(SPACE) is None
+
+
+def test_discovery_excluye_swaps(tmp_path):
+    store = MovesStore(str(tmp_path / "m.sqlite"))
+    with pytest.raises(LinkImportError):
+        import_write_link(store, WriteTokenCipher(WRITE_KEY), SPACE,
+                          {"access_token": "t", "expires_in": 3600, "scope": SWAPS_SCOPE}, NOW, discovery=True, swaps=True)
+
+
+def test_el_puente_importa_con_swaps_y_rechaza_pix(tmp_path):
+    paths = Paths(_operator_db(tmp_path), str(tmp_path / "m.sqlite"), WRITE_KEY)
+    ok = json.dumps({"tokens": {"access_token": "tok-real", "expires_in": 3600, "scope": SWAPS_SCOPE}})
+    bad = json.dumps({"tokens": {"access_token": "tok-real", "expires_in": 3600, "scope": SWAPS_SCOPE + " pix:write"}})
+    out = io.StringIO()
+    assert run(["import-write", "--space-id", SPACE, "--swaps"], paths, io.StringIO(bad), out, now=NOW) == 1
+    assert MovesStore(paths.moves_db_path).link(SPACE) is None and "tok-real" not in out.getvalue()
+    assert run(["import-write", "--space-id", SPACE, "--swaps"], paths, io.StringIO(ok), io.StringIO(), now=NOW) == 0
+    both = json.dumps({"tokens": {"access_token": "tok-real", "expires_in": 3600, "scope": BOTH_SCOPE}})
+    assert run(["import-write", "--space-id", SPACE, "--transfers", "--swaps"], paths, io.StringIO(both), io.StringIO(),
+               now=NOW) == 0

@@ -11,8 +11,8 @@ export function thresholdState(raw: string): ThresholdState {
   return asNumber(v) > 0 ? "ok" : "zero";
 }
 
-export const THRESHOLD_UNSET = "Umbral: sin definir";
-export const THRESHOLD_ZERO = "Umbral: 0 no sirve, elige un monto mayor que cero";
+export const THRESHOLD_UNSET = "Tope de OK: sin definir";
+export const THRESHOLD_ZERO = "Tope de OK: 0 no sirve, elige un monto mayor que cero";
 
 /** Título de una fila de apoyo: la persona registrada y, si aún no hay una, el nombre que escribiste («mamá»). */
 export function supportTitle(registeredName: string | undefined, hintName: string | undefined, purpose: string): string {

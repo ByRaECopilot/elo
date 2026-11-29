@@ -63,6 +63,8 @@ async def login(request: Request, response: Response, body: LoginBody, _o: None 
             await c.seed_owner_space(space_id)
         else:
             space_id = row["id"]
+    if c.belo_link is not None:
+        c.belo_link.note_login(space_id, who.email, who.email_verified)
     return {"space_id": space_id, "csrf_token": open_session(c, response, space_id), "kind": "owner",
             "created": created}
 

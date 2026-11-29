@@ -1,15 +1,20 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { ConfirmDialog } from "./components/Sheet";
+import { isSlug, type StepSlug } from "./lib/onboarding";
 
-export type Path = "/panel" | "/plan" | "/plan/cuentame" | "/actividad" | "/resumen";
-const PATHS: Path[] = ["/panel", "/plan", "/plan/cuentame", "/actividad", "/resumen"];
+/** `/bienvenida` abre el asistente de Elo donde quedó; `/bienvenida/<paso>` abre ese paso. */
+export type Path = "/panel" | "/plan" | "/plan/cuentame" | "/actividad" | "/resumen" | "/simulacion" | "/configuracion" | "/bienvenida" | `/bienvenida/${StepSlug}`;
+const PATHS: string[] = ["/panel", "/plan", "/plan/cuentame", "/actividad", "/resumen", "/simulacion", "/configuracion", "/bienvenida"];
+const WIZARD = "/bienvenida/";
+
+const isPath = (h: string): h is Path => PATHS.includes(h) || (h.startsWith(WIZARD) && isSlug(h.slice(WIZARD.length)));
 
 const read = (): Path => {
-  const h = location.hash.replace(/^#/, "").split("?")[0] as Path;
-  return PATHS.includes(h) ? h : "/panel";
+  const h = location.hash.replace(/^#/, "").split("?")[0];
+  return isPath(h) ? h : "/panel";
 };
 
-type Router = { path: Path; go: (p: Path) => void; setDirty: (d: boolean) => void };
+type Router = { path: Path; go: (p: Path) => void; setDirty: (d: boolean, key?: string) => void };
 const Ctx = createContext<Router>({ path: "/panel", go: () => {}, setDirty: () => {} });
 export const useRouter = () => useContext(Ctx);
 
@@ -20,7 +25,9 @@ export const useRouter = () => useContext(Ctx);
 export function RouterProvider({ children }: { children: ReactNode }) {
   const [path, setPath] = useState<Path>(read);
   const [pending, setPending] = useState<Path | null>(null);
-  const dirty = useRef(false);
+  // cada sección con cambios sin guardar se anota con su clave: una no borra el aviso de otra
+  const dirtyKeys = useRef(new Set<string>());
+  const dirty = { get current() { return dirtyKeys.current.size > 0; } };
   const current = useRef(path);
   current.current = path;
 
@@ -56,8 +63,9 @@ export function RouterProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
-  const setDirty = useCallback((d: boolean) => {
-    dirty.current = d;
+  const setDirty = useCallback((d: boolean, key = "main") => {
+    if (d) dirtyKeys.current.add(key);
+    else dirtyKeys.current.delete(key);
   }, []);
 
   return (
@@ -66,13 +74,13 @@ export function RouterProvider({ children }: { children: ReactNode }) {
       <ConfirmDialog
         open={pending !== null}
         title="¿Descartar cambios?"
-        text="Tienes cambios sin firmar. Si sales ahora, se pierden."
+        text="Tienes cambios sin guardar. Si sales ahora, se pierden."
         safeLabel="Seguir editando"
         confirmLabel="Descartar cambios"
         onSafe={() => setPending(null)}
         onConfirm={() => {
           const p = pending;
-          dirty.current = false;
+          dirtyKeys.current.clear();
           setPending(null);
           if (p) apply(p);
         }}

@@ -10,11 +10,12 @@ from decimal import Decimal
 
 from apoyo.domain import MandateRules, Money, ObligationRule, TeamRule, debit_for_pay, floor_bps, pay_for_debit
 from apoyo.domain.team import TEAM_PURPOSE
-from apoyo.domain.types import FxRate, PlanMenu, PlannedMove, PlannerState, PlanOption
+from apoyo.domain.types import FxRate, PlanMenu, PlannedMove, PlannerState, PlanOption, UnfundedLine
 
 FxTable = dict[str, FxRate | None]
 DueObligations = list[tuple[ObligationRule, str]]    # (regla, mes 'YYYY-MM' que cubre) que tocan en este corte
 _ONE = Decimal(1)
+SHORTFALL_MODES = ("support_prorata", "support_by_priority", "support_hold")
 
 
 def _rate_for(fx: FxTable, currency: str) -> FxRate | None:
@@ -41,7 +42,7 @@ def _support_needs(rules: MandateRules, state: PlannerState, fx: FxTable) -> lis
     return needs
 
 
-def _support_move(rule, rate: FxRate | None, debit: int, whole: bool) -> PlannedMove:
+def _support_move(rule, rate: FxRate | None, debit: int, whole: bool, required: int | None = None) -> PlannedMove:
     if rate is None:
         pay, deb = rule.pay_amount_minor, 0
     elif whole:
@@ -59,16 +60,18 @@ def _support_move(rule, rate: FxRate | None, debit: int, whole: bool) -> Planned
         beneficiary_id=rule.beneficiary_id,
         destination_id=rule.destination_id,
         purpose=rule.purpose,
+        required=Money(debit if required is None else required, "USD"),
     )
 
 
 def _cut(rule, rate: FxRate | None, need: int, allowed: int) -> PlannedMove | None:
     """Sin tasa el movimiento se conserva con débito 0 (la política lo frena y queda a la vista)."""
     if rate is None:
-        return _support_move(rule, None, 0, whole=False)
+        return _support_move(rule, None, 0, whole=False, required=0)
     if allowed <= 0:
         return None
-    return _support_move(rule, rate, min(need, allowed), whole=False)
+    move = _support_move(rule, rate, min(need, allowed), whole=False, required=need)
+    return move if move.debit.amount_minor > 0 and move.pay.amount_minor > 0 else None   # nunca un movimiento de 0
 
 
 def _team_move(rule: TeamRule, rate: FxRate | None) -> PlannedMove:
@@ -77,14 +80,15 @@ def _team_move(rule: TeamRule, rate: FxRate | None) -> PlannedMove:
         move_key=f"team:{rule.beneficiary_id}:{rule.project.casefold()}", kind="support_transfer",
         label=f"Equipo ({TEAM_PURPOSE})", pay=Money(rule.pay_amount_minor, rule.pay_currency),
         debit=Money(_debit(rule.pay_amount_minor, rule.pay_currency, rate), "USD"), fx=rate,
-        beneficiary_id=rule.beneficiary_id, destination_id=rule.destination_id, purpose=TEAM_PURPOSE, team=True)
+        beneficiary_id=rule.beneficiary_id, destination_id=rule.destination_id, purpose=TEAM_PURPOSE, team=True,
+        required=Money(_debit(rule.pay_amount_minor, rule.pay_currency, rate), "USD"))
 
 
 def _walk(rules: MandateRules, income: Money, state: PlannerState, fx: FxTable, mode: str,
           due: DueObligations, due_team: Sequence[TeamRule]):
     """Recorre los cubos en el orden del mandato.
 
-    Devuelve (movimientos, faltante_de_apoyo, reserva_apartada, motivo_del_recorte, apoyo_pedido). El motivo se
+    Devuelve (movimientos, faltante_de_apoyo, reserva_apartada, motivo_del_recorte, apoyo_pedido, reserva_pedida, sin_fondos). El motivo se
     decide cuando llega el turno del apoyo: `support_cap` si el tope restante no supera lo que queda, si no
     `not_enough`. `apoyo_pedido` es lo que el mandato pide para el apoyo antes de recortar.
     """
@@ -93,8 +97,10 @@ def _walk(rules: MandateRules, income: Money, state: PlannerState, fx: FxTable, 
     moves: list[PlannedMove] = []
     shortfall = 0
     buffer_reserved = 0
+    buffer_required = max(0, rules.buffer_target_minor - state.buffer_current)
     trim_reason = None
     support_wanted = 0
+    unfunded: list[UnfundedLine] = []
 
     for bucket in rules.priority_order:
         if bucket == "obligations":
@@ -105,7 +111,7 @@ def _walk(rules: MandateRules, income: Money, state: PlannerState, fx: FxTable, 
                     move_key=f"ob:{ob.key}:{month}", kind="own_payment", label=ob.label,
                     pay=Money(ob.pay_amount_minor, ob.pay_currency), debit=Money(deb, "USD"), fx=rate,
                     beneficiary_id=None, destination_id=ob.destination_id, obligation_key=ob.key,
-                    obligation_month=month,
+                    obligation_month=month, required=Money(deb, "USD"),
                 ))
                 remaining = max(0, remaining - deb)
         elif bucket == "team":
@@ -136,12 +142,14 @@ def _walk(rules: MandateRules, income: Money, state: PlannerState, fx: FxTable, 
                         chosen.append(mv)
                         left -= mv.debit.amount_minor if mv else 0
                 else:  # support_hold
-                    chosen = []
+                    chosen = [None] * len(needs)
                 moves.extend(m for m in chosen if m is not None)
+                unfunded = [UnfundedLine(f"sup:{r.beneficiary_id}", f"Apoyo ({r.purpose})", Money(n, "USD"))
+                            for (r, _, n, _), m in zip(needs, chosen) if m is None]
                 taken = sum(m.debit.amount_minor for m in chosen if m is not None)
             remaining = max(0, remaining - taken)
         elif bucket == "buffer":
-            buffer_reserved = min(max(0, rules.buffer_target_minor - state.buffer_current), remaining)
+            buffer_reserved = min(buffer_required, remaining)
             remaining -= buffer_reserved
         elif bucket == "savings":
             amount = floor_bps(remaining, rules.savings.surplus_bps)
@@ -152,10 +160,10 @@ def _walk(rules: MandateRules, income: Money, state: PlannerState, fx: FxTable, 
                     label=f"Ahorro: {rules.savings.goal_name}",
                     pay=Money(pay_for_debit(amount, asset, _ONE), asset), debit=Money(amount, "USD"),
                     fx=FxRate(_ONE, "simulated_fixed"), beneficiary_id=None, destination_id=None,
-                    purpose=rules.savings.goal_name,
+                    purpose=rules.savings.goal_name, required=Money(amount, "USD"),
                 ))
                 remaining -= amount
-    return moves, shortfall, buffer_reserved, trim_reason, support_wanted
+    return moves, shortfall, buffer_reserved, trim_reason, support_wanted, buffer_required, tuple(unfunded)
 
 
 def build_menu(rules: MandateRules, income: Money, state: PlannerState, fx: FxTable,
@@ -165,13 +173,16 @@ def build_menu(rules: MandateRules, income: Money, state: PlannerState, fx: FxTa
     Con faltante de apoyo el menú trae tres recortes y la opción segura es `support_prorata`."""
     if income.currency != "USD":
         raise ValueError("el planificador calcula en USD")
-    moves, shortfall, buf, _, wanted = _walk(rules, income, state, fx, "as_mandated", due_obligations, due_team)
+    moves, shortfall, buf, _, wanted, buf_req, _ = _walk(rules, income, state, fx, "as_mandated", due_obligations, due_team)
     if shortfall == 0:
-        return PlanMenu((PlanOption("as_mandated", False, tuple(moves), Money(0, "USD"), None, Money(wanted, "USD")),),
-                        buf, income)
+        return PlanMenu((PlanOption("as_mandated", False, tuple(moves), Money(0, "USD"), None, Money(wanted, "USD"),
+                                    Money(buf, "USD")),), buf, income, buf_req)
     options = []
-    for mode in ("support_prorata", "support_by_priority", "support_hold"):
-        mv, sf, buf, trim, wanted = _walk(rules, income, state, fx, mode, due_obligations, due_team)
+    for mode in SHORTFALL_MODES:
+        mv, sf, buf, trim, wanted, buf_req, unf = _walk(rules, income, state, fx, mode, due_obligations, due_team)
         options.append(PlanOption(mode, mode == "support_prorata", tuple(mv), Money(sf, "USD"), trim,
-                                  Money(wanted, "USD")))
-    return PlanMenu(tuple(options), buf, income)
+                                  Money(wanted, "USD"), Money(buf, "USD"), unf))
+    # La reserva es de CADA opción (el recorte deja un resto distinto): la del menú es la de la opción segura. Antes era la de
+    # la última (`support_hold`, que no mueve el apoyo y deja todo para la reserva) y proyectaba dinero que ya iba al apoyo.
+    safe = next(o for o in options if o.is_safe_default)
+    return PlanMenu(tuple(options), safe.buffer_reserved.amount_minor, income, buf_req)

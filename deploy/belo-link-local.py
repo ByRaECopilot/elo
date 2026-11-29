@@ -77,15 +77,33 @@ def discover(http: httpx.Client) -> dict:
     try:
         return {"resource": str(rmj.get("resource") or "https://b2b.belo.app").rstrip("/"),
                 "authorize": amj["authorization_endpoint"], "token": amj["token_endpoint"],
-                "register": amj["registration_endpoint"]}
+                "register": amj["registration_endpoint"],
+                "scopes": published_scopes(rmj, amj)}
     except KeyError as exc:
         raise LinkError(f"el servidor de autorización no publica {exc.args[0]}") from None
 
 
-def register_client(http: httpx.Client, ep: dict, redirect_uri: str) -> str:
-    r = http.post(ep["register"], json={
-        "client_name": CLIENT_NAME, "redirect_uris": [redirect_uri], "grant_types": ["authorization_code", "refresh_token"],
-        "response_types": ["code"], "token_endpoint_auth_method": "none", "scope": SCOPE})
+def published_scopes(*metadata: dict) -> list[str]:
+    """Scopes que belo declara (`scopes_supported`) en los metadatos del recurso o del servidor de autorización; sin
+    duplicados y en el orden en que aparecen. Es información pública, no un secreto."""
+    seen: list[str] = []
+    for md in metadata:
+        listed = md.get("scopes_supported")
+        for name in listed if isinstance(listed, list) else []:
+            if isinstance(name, str) and name and name not in seen:
+                seen.append(name)
+    return seen
+
+
+def register_client(http: httpx.Client, ep: dict, redirect_uri: str, scope: str | None = None) -> str:
+    """`scope=None` usa el de este módulo; `scope=""` registra el cliente sin scope (belo decide qué ofrece)."""
+    scope = SCOPE if scope is None else scope
+    body = {"client_name": CLIENT_NAME, "redirect_uris": [redirect_uri],
+            "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+            "token_endpoint_auth_method": "none"}
+    if scope:
+        body["scope"] = scope
+    r = http.post(ep["register"], json=body)
     if r.status_code not in (200, 201):
         detail = ""
         try:
@@ -104,11 +122,16 @@ def pkce_pair() -> tuple[str, str]:
     return verifier, base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
 
 
-def authorize_url(ep: dict, client_id: str, redirect_uri: str, state: str, challenge: str) -> str:
+def authorize_url(ep: dict, client_id: str, redirect_uri: str, state: str, challenge: str,
+                  scope: str | None = None) -> str:
     # El scope va en la URL por nuestra cuenta: el SDK de MCP lo sustituye por el de los metadatos.
-    return ep["authorize"] + "?" + urlencode({
-        "response_type": "code", "client_id": client_id, "redirect_uri": redirect_uri, "scope": SCOPE, "state": state,
-        "code_challenge": challenge, "code_challenge_method": "S256", "resource": ep["resource"]})
+    # `scope=None` usa el de este módulo; `scope=""` no manda el parámetro.
+    scope = SCOPE if scope is None else scope
+    params = {"response_type": "code", "client_id": client_id, "redirect_uri": redirect_uri, "state": state,
+              "code_challenge": challenge, "code_challenge_method": "S256", "resource": ep["resource"]}
+    if scope:
+        params["scope"] = scope
+    return ep["authorize"] + "?" + urlencode(params)
 
 
 def exchange(http: httpx.Client, ep: dict, client_id: str, redirect_uri: str, code: str, verifier: str) -> dict:

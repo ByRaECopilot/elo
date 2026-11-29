@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import secrets
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -24,7 +25,20 @@ class LinkError(Exception):
     """Mensaje seguro (nunca lleva tokens, code ni verifier)."""
 
 
+def _utf8_stdout() -> None:
+    """La consola de Windows usa cp1252 y revienta con «→» o una tilde rara: se reconfigura la salida a UTF-8 y lo que aun
+    así no se pueda escribir se reemplaza, sin cortar el avance del script."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (OSError, ValueError):
+                pass
+
+
 def say(msg: str) -> None:
+    _utf8_stdout()
     print(msg, flush=True)
 
 

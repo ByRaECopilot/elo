@@ -109,8 +109,8 @@ cualquier herramienta fuera de una lista cerrada de tres. El reparto opera sobre
 mismo puerto; sobre tu belo real, el corte solo propone. La escritura, que llegó después, es un camino
 aparte con sus propias guardas (decisión 11).
 
-**Por qué.** En belo, mover dinero exige un código que llega por correo a la persona. Es una barrera de
-seguridad real y encaja con el principio de Elo: el agente propone y ordena, **tú decides**. Construir una
+**Por qué.** En belo, mover dinero exige que la persona lo apruebe en la app de belo, que le manda una notificación.
+Es una barrera de seguridad real y encaja con el principio de Elo: el agente propone y ordena, **tú decides**. Construir una
 escritura que la rodee sería contraproducente. Leer ya da valor (ver tu saldo y tus movimientos) con un
 riesgo mucho menor, y deja la ruta clara para una integración de escritura futura.
 
@@ -163,7 +163,7 @@ detrás de una frontera de imports comprobada por tests (decisión 10), y su reg
 append-only para no obligar a recrear el principal.
 
 **Costo.** Es más complejo que «ejecutar el reparto»: otro registro, otra política, otro archivo y varias
-llaves. Y está **construida y probada con un adaptador simulado; nunca corrió contra belo, porque belo no concede escritura a apps de terceros (se pidió `vaults:write` y se concedió solo `vaults:read`)**, así
+llaves. Y está **construida y probada con un adaptador simulado; nunca corrió contra belo, porque belo no tiene un permiso para mover dinero a una alcancía (se pidió `vaults:write` y volvió solo `vaults:read`)**, así
 que los nombres de herramientas, las respuestas y la variante del código se confirman en la primera prueba
 real, con el tope más bajo. Hasta entonces permanece apagada.
 

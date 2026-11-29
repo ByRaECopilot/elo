@@ -72,6 +72,9 @@ Con solo las obligatorias, la app arranca con la demo, sin LLM, sin bot y sin co
 | Cuentas con Firebase | `FIREBASE_PROJECT_ID` (backend) y `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_APP_ID`, `VITE_APPLE_ENABLED` (frontend) |
 | Lectura de belo | `BELO_TOKEN_KEY` |
 | Mover el ahorro a una alcancía (apagado por defecto) | `VAULT_MOVES_ENABLED`, `VAULT_MOVES_SPACE_ID`, `BELO_WRITE_TOKEN_KEY`, `BELO_WRITE_TOOLS`, `VAULT_FIRST_TIME_CAP`, `VAULT_FIRST_TIME_COUNT`, `VAULT_PER_MOVE_CAP`, `VAULT_DAILY_CAP`, `VAULT_MONTHLY_CAP`, `VAULT_MOVE_CODE_WINDOW_MIN` |
+| Órdenes con transferencia por belo (apagado por defecto) | `ORDERS_TRANSFER_ENABLED`, `ORDERS_TRANSFER_SPACE_ID` (vacío o `*` = cualquier espacio con su permiso guardado; un id = solo ese), `BELO_WRITE_TOKEN_KEY` (el vínculo de escritura) y, si quieres otra ruta, `APOYO_ORDERS_TRANSFER_DB_PATH` (`belo_transfers.sqlite`). `ORDERS_TRANSFER_CAP_MINOR` (opcional; centavos de USDT, entero mayor que 0): tope por operación y por 24 h de cada espacio. **Sin la variable no hay tope.** Cada transferencia exige además la aceptación escrita de la persona. Cambiar la variable exige reiniciar el backend |
+| Cambio de moneda por belo (apagado por defecto) | `ORDERS_SWAP_ENABLED`, `ORDERS_SWAP_SPACE_ID` (el mismo valor que `ORDERS_TRANSFER_SPACE_ID`), `BELO_WRITE_TOKEN_KEY`. Comparte el registro `belo_transfers.sqlite` con las transferencias; su tope es propio y fijo en el código: 1 USDT por operación y por día (por espacio, contando solo cambios) |
+| Bolsa para Elo | `BAG_REPORT_HOUR` (hora local desde la que sale el reporte de la mañana por Telegram; 8 por defecto). La hora de la noche la fija cada persona en su plan (03:00 por defecto) |
 | Aviso de faltante | `SHORTFALL_NOTICE_DAYS` (días antes del pago en que avisa por Telegram; 3 por defecto) |
 | Operación | `APP_ENV`, `SCHEDULER_ENABLED`, `SESSION_RATE_PER_HOUR`, `DEMO_CLOCK_START`, `KILL_SWITCH_FILE`, `HTTP_PORT`, `HTTPS_PORT` |
 
@@ -84,7 +87,7 @@ Notas:
 - Con `TELEGRAM_MODE=webhook`, `PUBLIC_BASE_URL` debe empezar con `https://` y `TELEGRAM_WEBHOOK_SECRET`
   debe tener de 1 a 256 caracteres de `A-Za-z0-9_-`. Si falta algo, el backend no arranca.
 - Otras variables que reconoce el backend: `APOYO_DATA_DIR`, `APOYO_DB_PATH`, `APOYO_SIM_DB_PATH`,
-  `APOYO_BELO_LINK_DB_PATH`, `APOYO_BELO_MOVES_DB_PATH`, `APOYO_SHORTFALL_DB_PATH`, `PRICE_STATIC_FALLBACK` y `COOKIE_SECURE` (esta última solo en `dev`).
+  `APOYO_BELO_LINK_DB_PATH`, `APOYO_BELO_MOVES_DB_PATH`, `APOYO_SHORTFALL_DB_PATH`, `APOYO_BAG_DB_PATH`, `APOYO_ASSISTANT_DB_PATH`, `PRICE_STATIC_FALLBACK` y `COOKIE_SECURE` (esta última solo en `dev`).
 - Los secretos son: `SESSION_SALT`, la clave del LLM, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_SECRET`
   y `BELO_TOKEN_KEY` (más `BELO_WRITE_TOKEN_KEY` si prendes la fase 2). Guárdalos en un gestor de secretos
   y no los pegues en tickets ni en el historial de comandos.

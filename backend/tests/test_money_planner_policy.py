@@ -96,6 +96,23 @@ def test_faltante_ofrece_tres_opciones_y_la_segura_es_el_recorte_proporcional():
         support = sum(mv.debit.amount_minor for mv in o.moves if mv.kind == "support_transfer")
         assert support <= 60_000 - 52_000    # nunca toca lo reservado a pagos propios (H2)
 
+def test_requerido_sin_recorte_es_el_debito_y_la_reserva_objetivo():
+    m = menu()
+    for mv in m.options[0].moves:
+        assert mv.required == mv.debit
+    assert m.buffer_required == 30_000 == m.buffer_reserved
+
+
+def test_requerido_con_recorte_conserva_lo_que_pedia_el_plan_y_el_debito_baja():
+    m = menu(income=60_000, state=PlannerState(income_month=60_000))
+    prorata = m.options[0]
+    own = [mv for mv in prorata.moves if mv.kind == "own_payment"]
+    assert all(mv.required == mv.debit for mv in own)               # los pagos propios no se recortan
+    support = [mv for mv in prorata.moves if mv.kind == "support_transfer"]
+    assert support and all(mv.debit.amount_minor < mv.required.amount_minor for mv in support)
+    assert sum(mv.required.amount_minor for mv in support) == prorata.support_wanted.amount_minor
+    assert m.buffer_required == 30_000 and m.buffer_reserved < m.buffer_required   # la reserva tampoco alcanza
+
 
 def test_tope_recorta_el_apoyo():
     rules = lucia_rules(support_cap_income_bps=500)    # 5 % de 2000 = USD 100 < 165,72

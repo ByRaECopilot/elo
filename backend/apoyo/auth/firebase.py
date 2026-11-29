@@ -109,4 +109,5 @@ class FirebaseVerifier:
         email, name = claims.get("email"), claims.get("name")
         return Identity(uid=uid, email=email if isinstance(email, str) else None,
                         name=name if isinstance(name, str) else None,
-                        sign_in_provider=firebase.get("sign_in_provider"))
+                        sign_in_provider=firebase.get("sign_in_provider"),
+                        email_verified=claims.get("email_verified") is True)

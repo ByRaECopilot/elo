@@ -25,6 +25,7 @@ INSUFFICIENT_BALANCE = "INSUFFICIENT_BALANCE"
 INSUFFICIENT_AFTER_OBLIGATIONS = "INSUFFICIENT_AFTER_OBLIGATIONS"
 FX_QUOTE_UNAVAILABLE = "FX_QUOTE_UNAVAILABLE"
 NEEDS_APPROVAL_ABOVE_THRESHOLD = "NEEDS_APPROVAL_ABOVE_THRESHOLD"
+NEEDS_APPROVAL_ORDER = "NEEDS_APPROVAL_ORDER"
 WITHIN_MANDATE = "WITHIN_MANDATE"
 
 Outcome = Literal["auto", "needs_approval", "blocked"]
@@ -73,6 +74,16 @@ class PlannedMove:
     obligation_key: str | None = None
     obligation_month: str | None = None      # 'YYYY-MM' del pago propio que cubre
     team: bool = False                       # pago a un colaborador (propósito «proyecto»): kind sigue siendo apoyo
+    required: Money | None = None            # débito que el plan pide para el movimiento antes de recortar (None = el `debit`)
+
+
+@dataclass(frozen=True)
+class UnfundedLine:
+    """Un pago que el plan pedía y esta opción dejó sin un centavo. Solo se MUESTRA (vista previa); no es un movimiento y
+    nunca llega a una intención ni a la ejecución."""
+    move_key: str
+    label: str
+    required: Money
 
 
 @dataclass(frozen=True)
@@ -83,6 +94,8 @@ class PlanOption:
     shortfall: Money
     trim_reason: Literal["support_cap", "not_enough"] | None = None   # por qué se recortó el apoyo (None = no se recortó)
     support_wanted: Money = Money(0, "USD")                             # apoyo que pide el mandato antes de recortar
+    buffer_reserved: Money = Money(0, "USD")                            # reserva que SALE de lo que deja ESTA opción (cada recorte deja un resto distinto)
+    unfunded: tuple[UnfundedLine, ...] = ()                             # apoyos que quedaron en 0: solo para la vista previa
 
 
 @dataclass(frozen=True)
@@ -90,6 +103,7 @@ class PlanMenu:
     options: tuple[PlanOption, ...]
     buffer_reserved: int
     income: Money
+    buffer_required: int = 0                 # reserva que el mandato pide (objetivo - actual) antes de limitarla por lo disponible
 
     @property
     def keys(self) -> tuple[str, ...]:
@@ -129,6 +143,7 @@ class IntentView:
     fx_source: str | None
     obligation_month: str | None = None
     is_team: bool = False      # el destinatario es un colaborador (rol «equipo»)
+    is_order: bool = False     # lo pidió la persona por chat o voz: siempre espera su OK y respeta el tope por movimiento
 
     @property
     def is_support(self) -> bool:
@@ -216,6 +231,17 @@ class ApprovalExpired(ApoyoError):
 
 class AgentPaused(ApoyoError):
     http_status, code = 409, "AGENT_PAUSED"
+
+
+class TransferAcceptanceRequired(ApoyoError):
+    """Aprobar una transferencia real a otra cuenta exige la frase de aceptación escrita; sin ella no se mueve nada.
+    `phrase` es la frase exacta que hay que escribir."""
+
+    http_status, code = 422, "TRANSFER_ACCEPTANCE_REQUIRED"
+
+    def __init__(self, message: str = "", phrase: str = "") -> None:
+        super().__init__(message)
+        self.phrase = phrase
 
 
 class PolicyInvariantError(Exception):

@@ -13,7 +13,8 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from apoyo.domain import iso, parse_iso
+from apoyo.domain import CapabilitySet, WalletCapabilities, iso, parse_iso
+from apoyo.domain.purge import purge_rows
 from apoyo.domain.sqlite_lock import LockedConnection
 
 from .port import (
@@ -38,6 +39,14 @@ CREATE TABLE IF NOT EXISTS sim_operations (idempotency_key TEXT PRIMARY KEY, spa
 """
 
 _TOKEN = {"ARS": "ARGt", "PEN": "PERt", "USD": "USDT", "USDT": "USDT", "USDC": "USDC"}
+# Lo que el simulador de la demo hace de verdad: lee saldo, movimientos y la alcancía de la meta con su rendimiento, y
+# mueve dinero (pagos, transferencias y la conversión a dólares digitales). No simula libreta de contactos, direcciones de
+# depósito, depósitos a una alcancía real ni congelar la tarjeta: esas funciones no existen en la demo.
+SIMULATED_CAPABILITIES: CapabilitySet = frozenset({
+    WalletCapabilities.READ_BALANCES, WalletCapabilities.READ_TRANSACTIONS, WalletCapabilities.READ_VAULTS,
+    WalletCapabilities.READ_VAULT_YIELDS, WalletCapabilities.TRANSFER, WalletCapabilities.SWAP,
+    WalletCapabilities.MOVE_BETWEEN_VAULTS,
+})
 PERSONAS = {"demo_default": {"goal_usdt_minor": 540_000_000}, "owner": {"goal_usdt_minor": 0}}
 
 
@@ -54,6 +63,15 @@ class SimulatedBelo:
         self.conn.executescript(_SCHEMA)
         self._clock = clock or (lambda: datetime.now(UTC))
         self._yield_bps = yield_month_bps
+
+    def capabilities(self, space_id: str) -> CapabilitySet:
+        return SIMULATED_CAPABILITIES
+
+    def purge_space(self, space_id: str) -> dict[str, int]:
+        """Borrado de cuenta: saldos, movimientos y operaciones simuladas del espacio."""
+        s = (space_id,)
+        return purge_rows(self.conn, [("sim_balances", "space_id=?", s), ("sim_movements", "space_id=?", s),
+                                      ("sim_operations", "space_id=?", s)])
 
     # ------------------------------------------------------------------ DemoControls
     async def seed_space(self, space_id: str, persona_key: str) -> None:

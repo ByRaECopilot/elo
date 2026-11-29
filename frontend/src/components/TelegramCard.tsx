@@ -1,67 +1,22 @@
 import { CircleCheck, ExternalLink, Send } from "lucide-react";
-import QRCode from "qrcode";
-import { useEffect, useState } from "react";
-import { api, ApiError } from "../api";
-import type { TelegramInvite } from "../api/types";
+import { useState } from "react";
+import { useAuth } from "../auth/AuthContext";
 import { useStore } from "../store/AppStore";
-import { telegramHref } from "../lib/telegramLink";
 import { Button, ButtonLink } from "./Button";
-import { useToast } from "./Toast";
-
-const POLL_MS = 3000;
-
-type Pending = { invite: TelegramInvite; href: string; qr: string };
+import { ConfirmDialog } from "./Sheet";
+import { useTelegramLink } from "./useTelegramLink";
 
 /**
  * Vincula el chat de Telegram de quien usa la cuenta (también en la demo): Elo le avisa ahí de cada corte y le pide
  * su OK. Se oculta si el bot está apagado en el servidor.
  */
 export function TelegramCard() {
-  const { app, refreshState } = useStore();
-  const toast = useToast();
-  const [pending, setPending] = useState<Pending | null>(null);
-  const [working, setWorking] = useState(false);
-  const linked = app?.telegram.owner_linked ?? false;
-  const waiting = pending !== null && !linked;
-
-  /* Mientras espera que abras el bot, consulta el estado hasta que aparezca el vínculo. */
-  useEffect(() => {
-    if (!waiting) return;
-    const id = window.setInterval(() => void refreshState().catch(() => {}), POLL_MS);
-    return () => window.clearInterval(id);
-  }, [waiting, refreshState]);
-
-  /* El vínculo llegó: se cierra el flujo y se avisa una sola vez. */
-  useEffect(() => {
-    if (!linked || !pending) return;
-    setPending(null);
-    toast("Telegram conectado. Elo te avisará ahí de cada corte.");
-  }, [linked, pending, toast]);
+  const { app } = useStore();
+  const { linked, pending, working, connect, disconnecting, disconnect } = useTelegramLink();
+  const { kind } = useAuth();
+  const [confirming, setConfirming] = useState(false);
 
   if (!app || app.telegram.mode === "off") return null;
-
-  async function connect() {
-    if (working) return;
-    setWorking(true);
-    try {
-      const invite = await api.ownerInvite();
-      // sin un t.me con token no hay a dónde llevar: se queda en «Conectar» en vez de mostrar un botón muerto
-      const href = telegramHref(invite.url);
-      if (!href) throw new ApiError(502, "BAD_INVITE", "El enlace de Telegram no es válido.");
-      const qr = await QRCode.toDataURL(href, { margin: 1, width: 192 });
-      setPending({ invite, href, qr });
-    } catch (e) {
-      toast(
-        e instanceof ApiError && e.code === "TELEGRAM_DISABLED"
-          ? "Telegram no está activo en este momento."
-          : e instanceof ApiError && e.code === "RATE_LIMITED"
-            ? "Pediste muchos enlaces seguidos. Espera un momento y vuelve a intentar."
-            : "No pude generar el enlace. No se movió nada de tu dinero.",
-      );
-    } finally {
-      setWorking(false);
-    }
-  }
 
   return (
     <section
@@ -73,9 +28,23 @@ export function TelegramCard() {
       </h2>
 
       {linked ? (
-        <p role="status" className="mt-2 flex items-center gap-2 t-small font-semibold text-auto">
-          <CircleCheck size={18} aria-hidden /> Conectado
-        </p>
+        <>
+          <p role="status" className="mt-2 flex items-center gap-2 t-small font-semibold text-auto">
+            <CircleCheck size={18} aria-hidden /> Conectado
+          </p>
+          {kind === "owner" && (
+            <Button
+              variant="ghost"
+              compact
+              className="mt-3"
+              loading={disconnecting}
+              loadingText="Desconectando…"
+              onClick={() => setConfirming(true)}
+            >
+              Desconectar
+            </Button>
+          )}
+        </>
       ) : pending ? (
         <div className="mt-2">
           <p className="t-small">Abre Telegram y pulsa Iniciar. Aquí verás cuando quede conectado.</p>
@@ -115,6 +84,19 @@ export function TelegramCard() {
           </Button>
         </>
       )}
+
+      <ConfirmDialog
+        open={confirming}
+        title="¿Desconectar Telegram?"
+        text="Elo deja de avisarte y de pedirte tu OK en ese chat. Puedes volver a conectarlo cuando quieras."
+        safeLabel="Cancelar"
+        confirmLabel="Desconectar"
+        onSafe={() => setConfirming(false)}
+        onConfirm={() => {
+          setConfirming(false);
+          void disconnect();
+        }}
+      />
     </section>
   );
 }

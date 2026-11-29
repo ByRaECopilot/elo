@@ -7,6 +7,8 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, Literal, Protocol
 
+from apoyo.domain.capabilities import CapabilitySet
+
 Provider = Literal["simulated", "mcp"]
 OpOutcome = Literal["succeeded", "failed", "unknown"]
 
@@ -84,6 +86,8 @@ class CardDeclined(Exception):
 
 class BeloReader(Protocol):
     provider: Provider
+
+    def capabilities(self, space_id: str) -> CapabilitySet: ...   # lo que esta billetera puede hacer en ese espacio
 
     async def list_movements(self, space_id: str, since: datetime) -> list[ProviderMovement]: ...
     async def get_balances(self, space_id: str) -> list[Balance]: ...

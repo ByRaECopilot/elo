@@ -11,12 +11,15 @@ que parte de una idea simple: **lo que pasó con el dinero no se edita, se regis
 | `sim_belo.sqlite` | El simulador de belo: saldos, movimientos y operaciones de la demo y de las cuentas propias (3 tablas) |
 | `belo_link.sqlite` | Los vínculos con el belo real (cliente OAuth registrado, estados pendientes y tokens **cifrados**) y, en el mismo archivo, las **propuestas** del corte sobre datos reales. Vive aparte para que activarlo no obligue a recrear el registro |
 | `session_revocations.sqlite` | Las sesiones cerradas o reemplazadas (tabla `STRICT` `session_revocations`: hash del token y fecha). Solo se inserta; las filas más viejas que la vida de una sesión se podan al arrancar. Vive aparte para no mover la huella del registro |
+| `bag.sqlite` | La bolsa de Elo: cada noche (`bag_runs`, una fila por espacio y noche, con triggers que impiden `UPDATE` y `DELETE`), qué reportes salieron o caducaron (`bag_reports`) y la pausa y la alcancía donde está la bolsa (`bag_state`). 3 tablas `STRICT`. La regla de la bolsa (monto, perfil, frecuencia) NO está aquí: va en el plan firmado del registro. Vive aparte para no mover la huella |
+| `assistant.sqlite` | «Asistente activo»: el interruptor por espacio (apagado por defecto) y la aceptación escrita que la persona tecleó al encenderlo o al repartir ahora con él (`assistant_events`, append-only por triggers; el estado vigente es el último evento de encendido o apagado). No está en el plan firmado, así que encenderlo no obliga a firmar de nuevo. Vive aparte para no mover la huella del registro |
 | `shortfall.sqlite` | Las fechas de cobro esperadas y los avisos de faltante ya enviados por Telegram (2 tablas `STRICT`: `expected_collection` y `shortfall_notice_sent`). Vive aparte para no mover la huella del registro. Hoy solo la demo escribe fechas de cobro esperadas |
-| `belo_moves.sqlite` | El dinero real que Elo movería a una alcancía (fase 2; nunca corrió contra belo, Elo no ha movido dinero real): vínculo de escritura cifrado, alcancías fijadas, propuestas, decisiones, inicios y eventos. **Solo existe si prendes la fase 2**; con el flag apagado no se crea ni se abre |
+| `belo_transfers.sqlite` | Las órdenes con transferencia real por belo (**solo existe con `ORDERS_TRANSFER_ENABLED=1`**; Elo no ha movido dinero real): una tabla de eventos append-only (`transfer_events`, con triggers contra UPDATE y DELETE): cotizada, ligada a su intención, confirmación iniciada, resultado de la confirmación y cierre. El estado de una orden y lo gastado en las últimas 24 horas se derivan de esos eventos; ningún token se guarda aquí |
+| `belo_moves.sqlite` | El dinero real que Elo movería a una alcancía (fase 2; nunca corrió contra belo, porque no existe un permiso de belo para mover a una alcancía; Elo no ha movido dinero real): vínculo de escritura cifrado, alcancías fijadas, propuestas, decisiones, inicios y eventos. **Solo existe si prendes la fase 2**; con el flag apagado no se crea ni se abre |
 
 Todos usan modo WAL, claves foráneas activas y `busy_timeout`. Las tablas del registro son `STRICT`. El
 directorio de datos se controla con `APOYO_DATA_DIR`; cada archivo se puede mover por separado con
-`APOYO_DB_PATH`, `APOYO_SIM_DB_PATH`, `APOYO_BELO_LINK_DB_PATH`, `APOYO_BELO_MOVES_DB_PATH` y `APOYO_SHORTFALL_DB_PATH`.
+`APOYO_DB_PATH`, `APOYO_SIM_DB_PATH`, `APOYO_BELO_LINK_DB_PATH`, `APOYO_BELO_MOVES_DB_PATH`, `APOYO_SHORTFALL_DB_PATH`, `APOYO_BAG_DB_PATH` y `APOYO_ASSISTANT_DB_PATH`.
 
 ## Registro append-only
 

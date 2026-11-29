@@ -1,13 +1,16 @@
 """Puente de operador de los movimientos reales (dentro del contenedor backend):
 
-    python -m apoyo.vault_moves.operator import-write --space-id X < vinculo.json
+    python -m apoyo.vault_moves.operator import-write --space-id X [--transfers] [--swaps] | --discovery < vinculo.json
     python -m apoyo.vault_moves.operator moves --space-id X
     python -m apoyo.vault_moves.operator resolve --move-id M --outcome succeeded|failed --note "..."
     python -m apoyo.vault_moves.operator pause --space-id X [--off]
 
 `import-write` recibe por stdin `{tokens:{access_token, expires_in|expires_at, scope}}` (la salida de
-`deploy/belo-write-local.py link`), rechaza cualquier scope fuera de `vaults:read vaults:write` y guarda el token
-cifrado con `BELO_WRITE_TOKEN_KEY`. Solo imprime «vinculado» o un error fijo: ni los tokens ni la entrada salen por
+`deploy/belo-write-local.py`), rechaza cualquier scope fuera de `vaults:read vaults:write` y guarda el token
+cifrado con `BELO_WRITE_TOKEN_KEY`. Con `--discovery` (puente `belo-write-local.py --discover`) acepta los scopes reales
+que belo concedió (pagos con Pix, convertir, enviar transferencias), solo con forma válida de nombre. Con `--transfers` solo
+admite los cuatro permisos de las órdenes con transferencia; con `--swaps`, los tres de los cambios de moneda; combinados, la
+unión. Pix no entra nunca, y el swap no entra con `--transfers` solo. Solo imprime «vinculado» o un error fijo: ni los tokens ni la entrada salen por
 stdout, stderr ni el log. `resolve` cierra a mano un movimiento `unknown` tras mirar la app de belo y queda auditado.
 """
 
@@ -76,6 +79,15 @@ def run(argv: list[str], paths: Paths, stdin: IO[str], out: IO[str], now: dateti
     sub = ap.add_subparsers(dest="cmd", required=True)
     imp = sub.add_parser("import-write", help="vincula el token de ESCRITURA (JSON por stdin) a un espacio owner")
     imp.add_argument("--space-id", required=True)
+    modes = imp.add_mutually_exclusive_group()
+    modes.add_argument("--discovery", action="store_true",
+                       help="acepta los scopes reales concedidos por belo, no solo los de alcancías (descubrimiento)")
+    imp.add_argument("--transfers", action="store_true",
+                     help="mínimo privilegio de las órdenes con transferencia: solo account:read, transactions:read, "
+                          "transfers:read y transfers:initiate")
+    imp.add_argument("--swaps", action="store_true",
+                     help="mínimo privilegio de las órdenes de cambio de moneda: solo account:read, transactions:read y "
+                          "swaps:execute (combinable con --transfers)")
     mv = sub.add_parser("moves", help="lista los movimientos del espacio con su estado derivado")
     mv.add_argument("--space-id", required=True)
     rs = sub.add_parser("resolve", help="cierra a mano un movimiento unknown")
@@ -95,7 +107,8 @@ def run(argv: list[str], paths: Paths, stdin: IO[str], out: IO[str], now: dateti
             if not _owner_exists(paths.db_path, args.space_id):
                 raise OperatorError("el espacio no existe o no es owner")
             store = MovesStore(paths.moves_db_path)
-            import_write_link(store, cipher, args.space_id, parse_link_payload(stdin.read()), now)
+            import_write_link(store, cipher, args.space_id, parse_link_payload(stdin.read()), now,
+                              discovery=args.discovery, transfers=args.transfers, swaps=args.swaps)
             print("vinculado", file=out)
             return 0
         store = MovesStore(paths.moves_db_path)

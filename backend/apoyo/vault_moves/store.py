@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from datetime import datetime
 
 from apoyo.domain import iso
+from apoyo.domain.purge import purge_rows
 from apoyo.domain.sqlite_lock import LockedConnection
 
 from .schema import SCHEMA_VERSION, create_schema
@@ -94,6 +95,17 @@ class MovesStore:
 
     def add_link_event(self, space_id: str, kind: str, scope: str | None, now: datetime) -> None:
         self.conn.execute("INSERT INTO link_events VALUES(?,?,?,?,?)", (new_id(), space_id, kind, scope, iso(now)))
+
+    def purge_space(self, space_id: str) -> dict[str, int]:
+        """Borrado de cuenta: vínculo de escritura con su token, alcancía fijada, movimientos y todo lo que cuelga de ellos."""
+        s = (space_id,)
+        mine = "vault_move_id IN (SELECT id FROM vault_moves WHERE space_id=?)"
+        with self.tx():
+            return purge_rows(self.conn, [
+                ("vault_move_events", mine, s), ("vault_move_decisions", mine, s), ("vault_move_starts", mine, s),
+                ("vault_move_verdicts", mine, s), ("vault_moves", "space_id=?", s),
+                ("pinned_vaults", "space_id=?", s), ("vault_move_pauses", "space_id=?", s),
+                ("link_events", "space_id=?", s), ("write_link", "space_id=?", s)], in_tx=True)
 
     def genesis_at(self, space_id: str) -> str | None:
         """Instante del último `linked`: reconectar lo mueve hacia adelante, nunca hacia atrás."""

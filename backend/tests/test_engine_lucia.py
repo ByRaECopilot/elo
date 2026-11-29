@@ -29,7 +29,8 @@ def test_los_cobros_se_acumulan_y_no_mueven_nada(api):
     assert st["period"]["collected"]["display"] == "USD 2.000,00" and st["period"]["collections_count"] == 2
     pv = period["preview"]
     assert pv["option_key"] == "as_mandated" and pv["trimmed"] is False
-    assert pv["buffer_reserved"]["display"] == "USD 300,00"
+    assert pv["buffer_reserved"]["display"] == "USD 300,00" and pv["buffer_required"]["display"] == "USD 300,00"
+    assert [m["required"] for m in pv["moves"]] == [m["debit"] for m in pv["moves"]]    # sin recorte: requerido = proyectado
     assert [m["debit"]["display"] for m in pv["moves"]] == ["USD 480,00", "USD 40,00", "USD 51,43", "USD 114,29",
                                                               "USD 304,28"]
     assert period["month_progress"]["obligations_covered"] == 0 and period["month_progress"]["obligations_total"] == 2
@@ -162,7 +163,11 @@ def test_frases_exactas(api, app, clock):
                      "Supera tu umbral de USD 100,00: necesita tu OK. Queda reservado; si no respondes antes de las "
                      "10:15, no se envía.")
     assert ahorro == ("Aparté USD 304,28 en dólares digitales en tu meta «Viaje a Rosario» "
-                      "(USD 844,28 de USD 1.200,00). El rendimiento es variable y puede bajar: no está garantizado.")
+                      "(USD 844,28 de USD 1.200,00). El rendimiento es variable y puede bajar: no está garantizado. "
+                      "Te propongo poner USD 304,28 en tu alcancía «Viaje a Rosario» (USDC, 2,32 % anual): es la de "
+                      "tu meta y está en dólares, como tu ahorro. Rendiría ~USD 0,59 al mes (estimado; la tasa es "
+                      "variable y puede bajar). «Fondo flexible» rinde más (USDT, 3,33 %), pero no es la de tu meta: si prefieres "
+                      "rendimiento, cámbialo tú. Elo propone; no mueve dinero.")
     assert phone.startswith("Pagué S/ 150,00 (USD 40,00) de Celular e internet")
 
 
@@ -171,7 +176,9 @@ def test_el_usuario_no_ve_cripto_el_token_solo_va_en_el_rail(api, app, clock):
     cut = demo_cut(api, app, clock)
     assert cut["intents"][4]["execution"]["rail"]["token"] == "USDT"
     for i in cut["intents"]:
-        visible = f"{i['explanation']['text']} {i['pay']['display']} {i['debit']['display']}"
+        # la única frase que nombra la moneda es la de dónde ahorrar: la alcancía se llama por su moneda en belo
+        text = i["explanation"]["text"].split(" Te propongo poner ")[0]
+        visible = f"{text} {i['pay']['display']} {i['debit']['display']}"
         assert "USDT" not in visible and "USDC" not in visible
     st = api.get("/state").json()
     assert st["balances"]["goal"]["amount"]["currency"] == "USDT"

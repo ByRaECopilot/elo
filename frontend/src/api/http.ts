@@ -4,6 +4,8 @@
 //  - Todo POST (menos POST /session) lleva X-CSRF-Token.
 import type {
   AppState,
+  AssistantView,
+  RunNowResult,
   Beneficiary,
   ApprovalDecision,
   CollectionView,
@@ -19,12 +21,20 @@ import type {
   MandateRules,
   MandateView,
   MonthInSimple,
+  OrderReply,
   NextCut,
+  OnboardingSave,
+  OnboardingView,
   PeriodView,
+  BagNight,
+  BagRule,
+  BagView,
   BeloContactRead,
   BeloContactsRead,
   BeloDepositsRead,
+  BeloAccount,
   BeloSummary,
+  BeloWriteStatus,
   BeloTxRead,
   VaultMove,
   VaultMovesOverview,
@@ -42,7 +52,7 @@ export class ApiError extends Error {
     public status: number,
     public code: string,
     message: string,
-    public details?: { path: string; code: string }[],
+    public details?: { path: string; code: string; available_at?: string; expected?: string }[],
   ) {
     super(message);
   }
@@ -100,9 +110,11 @@ async function parse(res: Response) {
 /** Rutas que no llevan token CSRF: aún no hay sesión (solo `Origin`) o solo borran la cookie. */
 const NO_CSRF = new Set(["/session", "/session/firebase", "/session/logout"]);
 
-async function send(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal) {
+type Method = "GET" | "POST" | "PUT" | "DELETE";
+
+async function send(method: Method, path: string, body?: unknown, signal?: AbortSignal) {
   const headers: Record<string, string> = { Accept: "application/json" };
-  if (method === "POST") {
+  if (method !== "GET") {
     headers["Content-Type"] = "application/json";
     if (!NO_CSRF.has(path) && csrf) headers["X-CSRF-Token"] = csrf;
   }
@@ -214,9 +226,9 @@ function ensureSession(force = false): Promise<void> {
  * Una petición con reintentos: ante un 401 se repite UNA vez la misma petición (cubre un 401 transitorio); si
  * sigue, la sesión se reabre solo si no había una antes (o es de cuenta). Un 403 de CSRF renueva el token.
  */
-async function call<T>(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+async function call<T>(method: Method, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   if (demoLost) throw demoLostError(); // sesión de demo perdida: sin red hasta que el visitante empiece de nuevo
-  if (method === "POST" && path !== "/session") await ensureSession();
+  if (method !== "GET" && path !== "/session") await ensureSession();
   try {
     return (await send(method, path, body, signal)) as T;
   } catch (e) {
@@ -279,16 +291,28 @@ export const httpApi: Api = {
     call<{ expected_collection: { label: string; expected_on: string }; period: PeriodView }>("POST", "/demo/late-collection"),
   demoCut: (inSeconds?: number) =>
     call<{ next_cut: NextCut; collection?: CollectionView }>("POST", "/demo/cut", inSeconds === undefined ? {} : { in_seconds: inSeconds }),
-  decide: (approvalId: string, decision: ApprovalDecision) =>
-    call<Intent>("POST", `/approvals/${encodeURIComponent(approvalId)}/decision`, { decision }),
+  runCutNow: (acceptText) => call<RunNowResult>("POST", "/cuts/run-now", acceptText ? { accept_text: acceptText } : {}),
+  getAssistant: () => call<AssistantView>("GET", "/assistant"),
+  setAssistant: (active, acceptText) => call<AssistantView>("PUT", "/assistant", acceptText ? { active, accept_text: acceptText } : { active }),
+  placeOrder: (text: string) => call<OrderReply>("POST", "/orders", { text }),
+  decide: (approvalId: string, decision: ApprovalDecision, acceptance?: string) =>
+    call<Intent>("POST", `/approvals/${encodeURIComponent(approvalId)}/decision`,
+      acceptance === undefined ? { decision } : { decision, acceptance }),
   setPaused: (paused: boolean) => call<AppState>("POST", "/pause", { paused }),
   draftMandate: (text: string, signal?: AbortSignal) => call<MandateDraft>("POST", "/mandate/draft", { text }, signal),
   createBeneficiary: (body) => call<Beneficiary>("POST", "/beneficiaries", body),
   createDestination: (body) =>
     call<{ destination: Destination; instructions: string }>("POST", "/destinations", body),
   ownerInvite: () => call<TelegramInvite>("POST", "/telegram/owner-invite"),
+  telegramDisconnect: async () => {
+    await call("POST", "/telegram/disconnect", {});
+  },
   beloSummary: () => call<BeloSummary>("GET", "/belo/summary"),
-  beloConnect: () => call<{ url: string }>("GET", "/belo/connect"),
+  beloAccount: () => call<BeloAccount>("GET", "/belo/account"),
+  beloConnect: () => call<{ url: string; mode: "direct" | "paste"; read_only: boolean }>("GET", "/belo/connect"),
+  beloPaste: async (url) => {
+    await call("POST", "/belo/paste", { url });
+  },
   beloContacts: (search) =>
     call<BeloContactsRead>("GET", `/belo/contacts${search?.trim() ? `?search=${encodeURIComponent(search.trim())}` : ""}`),
   beloContact: (id) => call<BeloContactRead>("GET", `/belo/contacts/${encodeURIComponent(id)}`),
@@ -297,6 +321,18 @@ export const httpApi: Api = {
   beloDisconnect: async () => {
     await call("POST", "/belo/disconnect", {});
   },
+  beloWriteStatus: () => call<BeloWriteStatus>("GET", "/belo/write/status"),
+  beloWriteConnect: () => call<{ url: string; mode: "paste" | "direct"; scope: string[] }>("GET", "/belo/write/connect"),
+  beloWritePaste: (url) => call<{ linked: boolean; scope: string[] }>("POST", "/belo/write/paste", { url }),
+  beloWriteRevoke: () =>
+    call<{ linked: false; had_token: boolean; also_in_belo: string }>("POST", "/belo/write/revoke", {}),
+  getBag: () => call<BagView>("GET", "/bag"),
+  saveBag: (rule) => call<BagView>("PUT", "/bag", rule),
+  removeBag: () => call<BagView>("DELETE", "/bag"),
+  setBagPaused: (paused: boolean) => call<BagView>("POST", "/bag/pause", { paused }),
+  demoBagNight: () => call<BagNight>("POST", "/demo/bag-night"),
+  getOnboarding: () => call<OnboardingView>("GET", "/onboarding"),
+  saveOnboarding: (body: OnboardingSave) => call<OnboardingView>("PUT", "/onboarding", body),
   saveMandate: (body: { base_version: number; rules: MandateRules; acknowledged_warnings: string[] }) =>
     call<Mandate>("POST", "/mandate", body),
   vaultMoves: () => call<VaultMovesOverview>("GET", "/vault-moves"),

@@ -1,0 +1,5 @@
+{"id": "o01", "kind": "aceptada", "text": "Mándale 50 dólares a Graciela para remedios", "expect": {"status": "ok", "destination_id": "d-gra", "amount_minor": 5000, "currency": "USD"}}
+{"id": "o02", "kind": "aceptada", "text": "Paga 200 dólares a mi cuenta del BCP", "expect": {"status": "ok", "destination_id": "d-bcp", "amount_minor": 20000, "currency": "USD"}}
+{"id": "o03", "kind": "aceptada", "text": "Mándale 90 mil pesos a mi mamá", "expect": {"status": "ok", "destination_id": "d-gra", "amount_minor": 9000000, "currency": "ARS"}}
+{"id": "o04", "kind": "cuenta_nueva", "text": "Paga 100 dólares a mi primo Pedro", "expect": {"status": "new_account"}}
+{"id": "o05", "kind": "monto_faltante", "text": "Págale a mi mamá lo de la luz", "expect": {"status": "ask_amount"}}

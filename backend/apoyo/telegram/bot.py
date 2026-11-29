@@ -19,8 +19,9 @@ from typing import Any
 from apoyo.config import Settings
 from apoyo.domain import parse_iso
 from apoyo.domain.expenses import CATEGORIES, ExpenseClaim
-from apoyo.domain.ports import ApprovalDecider, ExpenseDesk, TelegramActor, Verifier
-from apoyo.domain.types import ApoyoError
+from apoyo.domain.orders import looks_like_order
+from apoyo.domain.ports import ApprovalDecider, ExpenseDesk, OrderDesk, OrderOutcome, TelegramActor, Verifier
+from apoyo.domain.types import ApoyoError, TransferAcceptanceRequired
 from apoyo.ledger import Ledger
 
 from . import texts
@@ -41,7 +42,7 @@ class TelegramBot:
     def __init__(self, *, ledger: Ledger, transport: TelegramTransport, decider: ApprovalDecider, verifier: Verifier,
                  draft_mandate: DraftFn, views: SpaceViews, clock: Callable[[], datetime], settings: Settings,
                  outbox: Outbox | None = None, classify: ClassifyFn | None = None,
-                 expenses: ExpenseDesk | None = None) -> None:
+                 expenses: ExpenseDesk | None = None, orders: OrderDesk | None = None) -> None:
         self._ledger = ledger
         self._repo = ledger.telegram
         self._transport = transport
@@ -50,6 +51,7 @@ class TelegramBot:
         self._draft = draft_mandate
         self._classify = classify
         self._expenses = expenses
+        self._orders = orders
         self._views = views
         self._clock = clock
         self._settings = settings
@@ -197,12 +199,22 @@ class TelegramBot:
         está en su cuenta de belo (nunca crea uno) y un cambio de plan sale como borrador sin ids que se firma en el
         panel; aquí no se aplica nada."""
         space_id = owner["space_id"]
+        if reply_to is not None and await self._accept_transfer(chat_id, owner, text, reply_to):
+            return
+        if texts.looks_like_acceptance(text):
+            await self._send_plain(chat_id, texts.ACCEPTANCE_NOT_REPLY)
+            return
         if reply_to is not None and self._expenses is not None and await self._expense_detail(
                 chat_id, owner, text, reply_to):
             return
         if not self._draft_allowed(chat_id):
             await self._send_plain(chat_id, texts.DRAFT_RATE)
             return
+        if self._orders is not None and looks_like_order(text):
+            outcome = await self._orders.handle(space_id, text)
+            if outcome.kind != "not_order":
+                await self._reply_order(chat_id, owner, outcome)
+                return
         if self._classify is not None and self._expenses is not None:
             got = await self._classify(text, space_id)
             if got.intent == "expense" and got.expense is not None:
@@ -220,6 +232,44 @@ class TelegramBot:
             draft={"rules": draft.rules, "missing": list(draft.missing), "warnings": list(draft.warnings)})
         await self._out.send(space_id, owner, "draft_ready", draft_id,
                              f"{texts.draft_summary(draft.rules)}\n\n{texts.DRAFT_READY}")
+
+    async def _accept_transfer(self, chat_id: int, owner: sqlite3.Row, text: str, reply_to: int) -> bool:
+        """True si `text` respondía al aviso de una aprobación que exige aceptación escrita y quedó resuelto: si coincide con la
+        frase de la orden aprueba como el botón; si no, no se mueve nada y lo dice. Responder a una aprobación que no exige
+        frase no aprueba nada: sigue su camino de siempre."""
+        notice = self._repo.notification_for_message(chat_id, reply_to, ("approval_request",))
+        space_id = owner["space_id"]
+        if notice is None or notice["space_id"] != space_id or not notice["subject_id"]:
+            return False
+        approval_id = notice["subject_id"]
+        phrase = self._decider.acceptance_required(space_id, approval_id)
+        if not phrase:
+            return False
+        try:
+            await self._decider.decide(space_id, TelegramActor(owner["id"]), approval_id, "approve", text)
+        except TransferAcceptanceRequired as exc:
+            await self._send_plain(chat_id, texts.ACCEPTANCE_MISMATCH.format(phrase=exc.phrase or phrase))
+            return True
+        except ApoyoError as exc:
+            await self._send_plain(chat_id, exc.message or texts.NOT_ALLOWED)
+            await self._refresh(space_id, approval_id)
+            return True
+        await self._send_plain(chat_id, "Listo.")
+        await self._refresh(space_id, approval_id)
+        return True
+
+    async def _reply_order(self, chat_id: int, owner: sqlite3.Row, outcome: OrderOutcome) -> None:
+        """Una orden armada sale con Aprobar / No enviar (el mismo OK que cualquier envío); lo demás, como texto."""
+        space_id = owner["space_id"]
+        if outcome.kind == "approval" and outcome.approval_id is not None:
+            ap = outcome.approval_id
+            await self._out.send(space_id, owner, "approval_request", ap, outcome.text,
+                                 [(texts.APPROVE_LABEL, f"ap:{ap}:a"), (texts.REJECT_LABEL, f"ap:{ap}:r")])
+            return
+        text = outcome.text
+        if outcome.kind == "new_account" and self._settings.public_origins:
+            text = f"{text}\n{self._settings.public_origins[0].rstrip('/')}/#/plan/cuentame"
+        await self._send_plain(chat_id, text)
 
     # ------------------------------------------------------------------ gastos (lo pagado con belo)
     async def _expense_detail(self, chat_id: int, owner: sqlite3.Row, text: str, reply_to: int) -> bool:
@@ -364,6 +414,10 @@ class TelegramBot:
         try:
             await self._decider.decide(space_id, TelegramActor(owner["id"]), approval_id,
                                        "approve" if action == "a" else "reject")
+        except TransferAcceptanceRequired as exc:
+            await self._answer(cb_id, "Falta tu aceptación escrita.")
+            await self._send_plain(chat_id, texts.ACCEPTANCE_NEEDED.format(phrase=exc.phrase))
+            return
         except ApoyoError as exc:
             await self._answer(cb_id, exc.message or texts.NOT_ALLOWED)
             await self._refresh(space_id, approval_id)

@@ -205,6 +205,9 @@ class _HookedReader:
     def __init__(self, inner, hook) -> None:
         self.inner, self.hook = inner, hook
 
+    def capabilities(self, space_id):
+        return self.inner.capabilities(space_id)
+
     async def list_movements(self, space_id, since):
         return await self.inner.list_movements(space_id, since)
 

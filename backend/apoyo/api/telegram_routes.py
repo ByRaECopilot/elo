@@ -56,6 +56,19 @@ async def owner_invite(request: Request, ctx: SessionCtx = Depends(require_sessi
     return _issue(request, ctx, role="owner", beneficiary_id=None)
 
 
+@router.post("/telegram/disconnect")
+async def disconnect(request: Request, ctx: SessionCtx = Depends(require_session_csrf)) -> dict:
+    """Desvincula el Telegram de la dueña de ESTE espacio. Idempotente: sin vínculo responde igual."""
+    c = container_of(request)
+    space = c.ledger.space(ctx.space_id)
+    if space is None or space["kind"] != "owner":
+        raise ApiError(403, "DEMO_NOT_DISCONNECTABLE", "La demo no puede desconectar Telegram.")
+    c.limiter.hit(f"telegram-disconnect:{ctx.space_id}", 10, 3600)
+    done = c.ledger.telegram.unlink_owner(space_id=ctx.space_id, session_id=ctx.session_id, now=c.clock())
+    log.info("telegram_owner_unlinked done=%s", done)
+    return {"connected": False}
+
+
 @router.post("/beneficiaries/{beneficiary_id}/telegram-invite")
 async def beneficiary_invite(request: Request, beneficiary_id: str,
                              ctx: SessionCtx = Depends(require_session_csrf)) -> dict:

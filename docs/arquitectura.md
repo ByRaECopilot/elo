@@ -85,7 +85,10 @@ ejecutor, ni del bot al pipeline. Esas ausencias están impuestas por tests (ver
 | Telegram | `backend/apoyo/telegram` | Bot (polling o webhook), invitaciones, avisos y bandeja de salida |
 | Belo | `backend/apoyo/belo` | Puerto de lectura y operación, simulador, cliente MCP de solo lectura, datos reales con su modo propuesta (`real.py`) y herramienta de operador |
 | Contrato de movimientos | `backend/apoyo/vault_contract` | Tipos y un puerto (`VaultMovesPort`) que es lo único que la API conoce de mover el ahorro. Sin E/S, sin llaves, sin cliente de belo |
+| Bolsa para Elo (agente nocturno) | `backend/apoyo/bag` | Servicio que decide cada noche dónde debe estar la bolsa según el perfil (lógica pura en `domain/saving_advice`), la anota en `bag.sqlite` (append-only, una fila por noche), manda el reporte de la mañana por Telegram y corre en el scheduler. No toca `belo_write` ni `vault_moves` |
 | Movimientos a una alcancía | `backend/apoyo/vault_moves` | Política pura de movimientos reales, servicio (proponer, firma 1, inicio, código, sondeo —también desde el scheduler—, conciliación), registro propio `belo_moves.sqlite` y comando de operador. Con el flag apagado no se construye ni abre nada |
+| Twin (solo lectura) | `backend/apoyo/twin` | Adaptador que lee de la red, con `eth_call` a un RPC público de Arbitrum, el costo de cambiar a una moneda local (pool de Curve contra el precio mid de belo) y el rendimiento del vault de Morpho de Twin. Declara `read_fx_quote` y `read_vault_yields` y nada más; si falla, el texto vuelve al de antes. El costo de cambiar dentro de belo sale del bid/ask de su API pública; el del pool de Curve y el rendimiento del vault, de `eth_call`. Ver [twin-stablecoins.md](twin-stablecoins.md) |
+| Transferencias por belo | `backend/apoyo/transfers` | Servicio de las órdenes con transferencia real (belo→belo, USDT, tope duro de 1 USDT): cotiza, confirma una sola vez, sondea el cierre y lo anota en un registro de eventos append-only (`belo_transfers.sqlite`) y en el registro principal. Incluye el operador que enruta: el simulador para la demo y este servicio para un espacio real. Lo arma la raíz de composición; el resto solo conoce el puerto `TransferDesk` |
 | Firmante | `backend/apoyo/belo_write` | Único camino de escritura hacia belo: lista blanca de herramientas con hash del esquema, adaptador MCP, cifrado del token de escritura y un adaptador falso para tests |
 | Aviso de faltante | `backend/apoyo/shortfall` | Compara lo libre con los pagos que vencen antes del próximo cobro esperado (cálculo puro en `domain/shortfall.py`), alimenta la tarjeta del Panel y avisa por Telegram una vez por faltante. Archivo propio `shortfall.sqlite` |
 | Gastos | `backend/apoyo/expenses` | Categoriza lo que pagas con la tarjeta y lo deja a disposición de «Tu mes» |
@@ -107,7 +110,7 @@ cruza una línea prohibida. Las tres que sostienen el diseño:
    corte de un plan firmado.
 
 Y una cuarta, `backend/tests/test_import_boundaries_signer.py`, que aísla al firmante: solo
-`apoyo.vault_moves` importa a `apoyo.belo_write`, y solo la raíz de composición importa a `vault_moves`. La
+`apoyo.vault_moves` y `apoyo.transfers` importan a `apoyo.belo_write`, y solo la raíz de composición los importa a ellos. La
 API, el LLM, Telegram, el lector de belo, el guardián y el pipeline no lo alcanzan, ni directa ni
 transitivamente. La API habla con el servicio a través de `apoyo.vault_contract`. Cada forma de import tiene
 su sonda negativa.
@@ -209,6 +212,36 @@ que vencen antes del **próximo cobro esperado**. Todo es lectura y texto: nada 
   esperado 3 días después del próximo pago que vence (el alquiler del día 5, cobro el 8) y el aviso aparece.
   Un cobro que entra y alcanza lo apaga.
 
+## La bolsa de Elo: el agente nocturno
+
+La persona fija una **bolsa** (monto en USD que ya está en sus alcancías), un **perfil** y una frecuencia. Es un campo
+del plan firmado (`MandateRules.bag`, se firma como el resto con `source = form`) y no toca el esquema del registro:
+un plan sin bolsa se firma byte a byte como antes (`canonical_json` omite el campo). Lo que va a un archivo propio,
+`bag.sqlite` (`APOYO_BAG_DB_PATH`), es lo que pasa cada noche, igual que `shortfall.sqlite` y `belo_link.sqlite`.
+
+- **Decisión (pura).** `decide_bag` extiende `domain/saving_advice` con el perfil y reutiliza sus piezas (alcancías en
+  dólares, tasa legible, estimación mensual con `Decimal`). Conservador: solo dólares y mejora de 1 punto o más.
+  Moderado: solo dólares y 0,5 puntos o más. Arriesgado: dólares desde 0,25 puntos y otra moneda solo con 5 puntos o más,
+  con aviso de riesgo de tipo de cambio. Elige la alcancía de mayor tasa entre las que alcanzan su umbral, nunca la misma
+  donde ya está, y mueve `min(bolsa, saldo de origen)`.
+- **Una noche.** El scheduler llama a `BagService.tick` por espacio: corre a la hora fijada en la zona de la persona
+  (03:00 por defecto; diaria o los lunes) y solo si el plan con esa bolsa se firmó antes de esa hora. `bag_runs` tiene
+  una fila por espacio y noche (`UNIQUE`) y triggers que abortan `UPDATE` y `DELETE`: un movimiento por día como máximo
+  y un registro que no se reescribe.
+- **Ejecutar o proponer, por capacidades.** Analizar exige `read_vaults` y `read_vault_yields`; sin ellas la noche queda
+  «sin datos». Ejecutar exige que el adaptador declare `move_between_vaults` (capacidad nueva: la declara el
+  simulador, belo no) y que el espacio sea de demo. Con eso la noche se **simula** (se anota y la bolsa cambia de
+  alcancía en el registro de la demo). Sin ella (belo real, o cualquier billetera que no la declare) queda una
+  **propuesta** «esperando tu código en belo»: no se mueve nada.
+- **Detenerla.** El interruptor global (archivo), la pausa del agente y la pausa propia de la bolsa
+  (`POST /bag/pause`) detienen la noche sin registrarla.
+- **Reporte de la mañana.** `deliver_reports` manda el texto por `Notifier.bag_reported` desde las 08:00 locales
+  (`BAG_REPORT_HOUR`), una sola vez por noche; una propuesta idéntica a la ya avisada no se repite, una noche sin mejora
+  no escribe nada y un reporte que no pudo salir en 36 horas caduca en lugar de llegar tarde.
+- **Demo.** `POST /demo/bag-night` («Simular noche de Elo») firma la bolsa de ejemplo (USD 100, moderado) si no hay una
+  y corre la noche en el acto; cada pulsación es la noche siguiente. Sin ese botón el plan de la demo no trae bolsa y
+  sus cifras no cambian.
+
 ## Concurrencia
 
 - El backend corre con **un solo worker**. Los límites de frecuencia, los locks por espacio y los topes del
@@ -227,7 +260,14 @@ que vencen antes del **próximo cobro esperado**. Todo es lectura y texto: nada 
   por espacio, si leer del simulador o de belo. Los cobros y gastos reales alimentan al observador, el corte
   reparte sobre ellos y cada línea queda como **propuesta** (`ProposalStore`, en `belo_link.sqlite`): no pasa
   por el ejecutor y no se mueve dinero. El pipeline solo se bifurca al final del paso de registro: lo
-  planificado se escribe igual y, en modo real, en lugar de evaluar y ejecutar se anotan las propuestas.
+  planificado se escribe igual y, si la billetera no declara `transfer` (ver «Billeteras: contrato por capacidades»),
+  en lugar de evaluar y ejecutar se anotan las propuestas.
+- **Dónde ahorrar (solo propuesta).** `apoyo.domain.saving_advice` es la regla pura (Decimal, sin red): la alcancía de
+  la meta si existe y está en dólares; si no, la de mayor tasa en USD, USDT o USDC (desempate por saldo y nombre);
+  sin ninguna, crear una. La estimación es monto × tasa anual / 12 y no se hace si la tasa no se lee. `Presenter`
+  junta las alcancías (las reales de `RealBelo.vault_yields` con belo vinculado; las simuladas de `apoyo.demo` en la
+  demo) y `apoyo.explain` arma la frase. No escribe nada ni toca `belo_write` ni `vault_moves`: lo que muestra es
+  texto.
 - **Mover el ahorro a una alcancía (fase 2, apagada por defecto).** Un camino aparte: la tarjeta de la web
   llama a `/api/v1/vault-moves`, la API pasa por el contrato y el servicio de `vault_moves` evalúa la
   política, registra todo en `belo_moves.sqlite` y, solo entonces, usa al firmante para una llamada a
@@ -236,6 +276,96 @@ que vencen antes del **próximo cobro esperado**. Todo es lectura y texto: nada 
 
 Los detalles están en [integracion-belo-mcp.md](integracion-belo-mcp.md) y las guardas en
 [seguridad.md](seguridad.md).
+
+## Billeteras: contrato por capacidades
+
+Elo no está atado a una billetera. El núcleo (planificador, guardián, registro) razona sobre dinero y reglas; lo que
+cada billetera **puede hacer** lo declara ella misma como un conjunto cerrado de capacidades
+(`apoyo.domain.capabilities.WalletCapabilities`), por espacio, porque los permisos concedidos cambian de una cuenta a
+otra. La app pregunta «¿puede esto?» y habilita o deshabilita la función; nunca pregunta «¿qué billetera es?». Lo que no
+se declara no se puede: ante la duda la función queda apagada.
+
+```mermaid
+flowchart LR
+    N["Núcleo<br/>planificador · guardián · registro"] --> C["Contrato de billetera<br/>WalletCapabilities"]
+    C --> S["Adaptador: simulador de la demo"]
+    C --> B["Adaptador: belo por MCP<br/>(lectura; escritura aparte)"]
+    C --> X["Adaptador: otra billetera<br/>(por MCP o por API)"]
+```
+
+Las capacidades son once: `read_balances`, `read_transactions`, `read_vaults`, `read_vault_yields`, `read_contacts`,
+`read_deposit_addresses`, `read_fx_quote`, `write_vault_deposit`, `transfer`, `swap` y `card_freeze`. Hoy se declaran así:
+
+| Capacidad | Simulador (demo) | belo hoy (lectura) | belo con escritura (fase 2) | Twin (lectura de la red) |
+|---|---|---|---|---|
+| `read_balances` | sí | con `account:read` | sí | no |
+| `read_transactions` | sí | con `transactions:read` | sí | no |
+| `read_vaults` | sí | con `vaults:read` | sí | no |
+| `read_vault_yields` | sí | con `vaults:read` | sí | sí (el vault de Twin, calculado desde la cadena; solo referencia) |
+| `read_contacts` | no | con `contacts:read` | con `contacts:read` | no |
+| `read_deposit_addresses` | no | con `deposits:read` | con `deposits:read` | no |
+| `read_fx_quote` | no | no | no | sí (costo de cambiar: bid/ask de belo para la bolsa, pool de Curve para «dónde ahorrar»; solo referencia) |
+| `write_vault_deposit` | no | no | solo con vínculo de escritura vigente y `VAULT_MOVES_ENABLED` | no |
+| `transfer` | sí (dinero simulado) | no | no | no |
+| `swap` | sí (dinero simulado) | no | no | no |
+| `card_freeze` | no | no | no | no |
+
+La tabla dice lo que Elo declara hoy, no lo que belo ofrece. Con `ORDERS_TRANSFER_ENABLED=1`, un espacio de belo real con vínculo de
+escritura vigente y `transfers:initiate` declara además `transfer` (solo para las órdenes puntuales; el corte automático sigue en
+modo propuesta con belo real). La pantalla de consentimiento de belo (28-nov) ofrece, desmarcados
+por defecto, pagos con Pix, convertir entre monedas y enviar transferencias, y cada operación la aprueba el titular en la
+app de belo, que le manda una notificación. Para belo real, Elo declara `transfer` solo cuando las transferencias están encendidas
+(`ORDERS_TRANSFER_ENABLED=1`, espacio habilitado, `transfers:initiate` concedido), y `swap` solo con los cambios encendidos
+(`ORDERS_SWAP_ENABLED=1`, espacio habilitado, `swaps:execute` concedido); ninguna de las dos habilita al corte ni a la bolsa. Lo
+que no existe en belo es un permiso para mover dinero a una alcancía: `write_vault_deposit` y `move_between_vaults` no tienen
+un permiso de belo que los habilite. Las transferencias, el precio de un pago y los destinatarios de Pix son lecturas que Elo aún no usa.
+
+Qué decide cada capacidad:
+
+| Función | Se habilita con |
+|---|---|
+| El corte ejecuta pagos; sin ella el reparto queda como **propuesta** (modo propuesta) | `transfer` |
+| Observar movimientos de la billetera | `read_transactions` |
+| Recomendar en qué alcancía poner el ahorro | `read_vaults` (y `read_vault_yields` para estimar el rendimiento) |
+| Bolsa para Elo: analizar dónde debe estar | `read_vaults` y `read_vault_yields` |
+| Bolsa para Elo: ejecutar la noche (si no, propone) | `move_between_vaults` |
+| Decir cuánto cuesta cambiar de moneda en la bolsa, entrada y salida (si no, el texto de siempre) | `read_fx_quote` (del adaptador Twin) |
+| Comparar la propuesta de ahorro con el vault de Twin (si no, se dice que no se pudo). La cifra del pool, además, exige `read_fx_quote`; sin ella el texto no da cifra y dice qué falta | `read_vault_yields` (del adaptador Twin) |
+| Rendimiento de la meta | `read_vault_yields` |
+| Tarjeta «Tu ahorro a tu alcancía» (mover a una alcancía real) | `write_vault_deposit` |
+| Elegir de mis contactos | `read_contacts` |
+| «Cobra en belo» (direcciones de depósito) | `read_deposit_addresses` |
+
+`GET /state` publica la lista (`capabilities`) y el frontend la usa con un único helper, `can(cap)`. La lista
+`capabilities_on_connect` trae las lecturas que la billetera ofrece pero que el permiso actual no cubre: la pantalla
+las mantiene a la vista para invitar a conectar o reconectar.
+
+Cómo se declara cada una: el simulador fija su conjunto (`SIMULATED_CAPABILITIES`); belo por MCP lo deriva de los permisos
+guardados en el vínculo (`capabilities_from_scopes`, y como el vínculo es de lectura jamás incluye `transfer`); la
+escritura la suma `VaultMoveService.can_write_deposit` y la compone `Container.capabilities`.
+
+### Cómo se integra otra billetera
+
+Se escribe **un adaptador y su declaración**; el núcleo no se toca.
+
+1. **El adaptador.** Un lector que cumple `BeloReader` (`provider`, `list_movements`, `get_balances`, `get_goal_yield`) y, si
+   la billetera puede mover dinero, un operador que cumple `BeloOperator`. Habla con la billetera por su MCP o por su API y
+   normaliza movimientos y saldos a los tipos del puerto.
+2. **La declaración.** Un método `capabilities(space_id)` que devuelve solo lo que esa cuenta puede hacer de verdad, por
+   ejemplo según los permisos concedidos. Un valor fuera del conjunto cerrado se rechaza; agregar una capacidad nueva es una
+   decisión de contrato, no de un adaptador.
+3. **Los tests de contrato.** El mismo conjunto de casos que ya corre con el simulador, belo y una billetera falsa
+   (`backend/tests/test_wallet_capabilities.py`): lo declarado coincide con lo que `/state` publica, el corte solo ejecuta con
+   `transfer`, y la recomendación de alcancía, los contactos, los depósitos y mover a una alcancía solo aparecen con su
+   capacidad.
+4. **El registro.** Una línea en `build_container` (`apoyo/app.py`) que le entrega al contenedor ese lector, y un
+   `ProposalStore` si la billetera no tiene `transfer`.
+
+**Qué no se toca:** el planificador, el guardián, la política, el registro y las pantallas. Una billetera que declara solo
+`read_balances` queda en modo propuesta y sin recomendación, contactos, depósitos ni mover a una alcancía, sin cambiar una
+línea del núcleo; es lo que prueba `wallet_x` en los tests.
+
+Este es el diseño, no una promesa: hoy hay un adaptador de simulador y uno de belo; no hay otras billeteras integradas.
 
 ## Frontend
 
@@ -250,8 +380,10 @@ Los detalles están en [integracion-belo-mcp.md](integracion-belo-mcp.md) y las 
 - La animación del corte tiene un presupuesto de 6 s (`frontend/src/lib/revealTiming.ts`): cabe en ese
   tiempo con cuantas filas tenga el reparto. Las cifras y los textos no dependen de ella.
 - En la Actividad de la cuenta `owner` vive la tarjeta `VaultMoveCard` («Tu ahorro a tu alcancía»). Solo
-  se dibuja si la fase 2 está encendida para ese espacio y hay un vínculo de escritura; si no, la API
-  responde 404 y no aparece.
+  se dibuja si la billetera declara `write_vault_deposit`: la fase 2 encendida para ese espacio y un
+  vínculo de escritura vigente; si no, no aparece.
+- Cada función que depende de la billetera se muestra u oculta con `can(cap)` (`frontend/src/lib/capabilities.ts`),
+  sobre la lista `capabilities` de `/state`.
 
 ## Qué hay en cada contenedor
 

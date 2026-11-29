@@ -25,6 +25,7 @@ from apoyo.domain.types import (
     ApprovalExpired,
     IntentStatusView,
     NotFound,
+    TransferAcceptanceRequired,
     Verdict,
 )
 from apoyo.executor import Executor
@@ -34,6 +35,11 @@ from apoyo.policy import evaluate
 from apoyo.prices import PriceFeed
 
 log = logging.getLogger("apoyo.guardian")
+
+
+def normalize_acceptance(text: str | None) -> str:
+    """Para comparar la aceptación escrita: sin mayúsculas ni espacios de más."""
+    return " ".join((text or "").split()).casefold()
 
 
 class SpaceLocks:
@@ -91,8 +97,11 @@ class Guardian:
                                 v["outcome"] if v else None, v["primary_code"] if v else None)
 
     # ------------------------------------------------------------------ evaluación
-    async def evaluate_initial(self, intent_id: str) -> Verdict:
-        """Veredicto al proponer. Si `needs_approval`, abre la solicitud con caducidad (el resto del plan sigue)."""
+    async def evaluate_initial(self, intent_id: str, *, propose_only: bool = False) -> Verdict:
+        """Veredicto al proponer. Si `needs_approval`, abre la solicitud con caducidad (el resto del plan sigue).
+
+        Con `propose_only` (datos reales de belo: no hay transferencias que ejecutar) se evalúa lo mismo, pero solo
+        un `blocked` queda escrito: lo demás sigue como propuesta, sin solicitud de OK que pudiera ejecutarse."""
         L = self.ledger
         row = L.intent(intent_id)
         mandate = self._mandate_for(row)
@@ -104,6 +113,8 @@ class Guardian:
                                          mandate=mandate, rates=rates, balance=balance,
                                          kill_switch=self._kill_switch(), exclude_intent_id=intent_id)
             verdict = evaluate(L.intent_view(intent_id), state, mandate, None, "initial", now)
+            if propose_only and verdict.outcome != "blocked":
+                return verdict
             vid = L.insert_verdict(intent_id=intent_id, stage="initial", outcome=verdict.outcome,
                                    primary_code=verdict.primary_code, codes=verdict.codes, state=state,
                                    policy_version=self.settings.policy_version, now=now)
@@ -133,7 +144,8 @@ class Guardian:
                                    primary_code=verdict.primary_code, codes=verdict.codes, state=state,
                                    policy_version=self.settings.policy_version, now=now)
             if verdict.outcome == "auto":
-                start_id = L.insert_start(intent_id=intent_id, verdict_id=vid, provider=self.reader.provider,
+                start_id = L.insert_start(intent_id=intent_id, verdict_id=vid,
+                                          provider=self.executor.provider_for(row["space_id"]),
                                           idempotency_key=row["idempotency_key"], now=now)
         if start_id is not None:
             outcome = await self.executor.run(start_id, intent_id)
@@ -200,12 +212,36 @@ class Guardian:
 class GuardianDecider:
     """Implementa `ApprovalDecider` sobre el guardián y avisa el cierre por el notificador, decida quien decida."""
 
-    def __init__(self, guardian: Guardian, notifier: Notifier) -> None:
+    def __init__(self, guardian: Guardian, notifier: Notifier,
+                 acceptance_phrase: Callable[[str], str] | None = None) -> None:
+        """`acceptance_phrase(intent_id)`: la frase escrita que exige aprobar esa intención; vacía = no exige ninguna."""
         self._guardian = guardian
         self._notifier = notifier
+        self._acceptance_phrase = acceptance_phrase
+
+    def acceptance_required(self, space_id: str, approval_id: str) -> str:
+        """La frase que exige aprobar esa aprobación (la de una transferencia real a otra cuenta); vacía si no exige ninguna.
+        Una aprobación ajena no se examina: el guardián responde `NotFound` como siempre."""
+        if self._acceptance_phrase is None:
+            return ""
+        ledger = self._guardian.ledger
+        req = ledger.approval_request(approval_id)
+        intent = ledger.intent(req["intent_id"]) if req else None
+        if intent is None or intent["space_id"] != space_id:
+            return ""
+        return self._acceptance_phrase(req["intent_id"])
+
+    def _check_acceptance(self, space_id: str, approval_id: str, acceptance: str | None) -> None:
+        """Aprobar una transferencia real a otra cuenta exige la frase de aceptación escrita (monto y moneda de la orden), por
+        la web o respondiendo en Telegram. Sin ella, o con otra, no se aprueba."""
+        phrase = self.acceptance_required(space_id, approval_id)
+        if phrase and normalize_acceptance(acceptance) != normalize_acceptance(phrase):
+            raise TransferAcceptanceRequired(f"Para aprobar escribe exactamente: «{phrase}». No moví nada.", phrase)
 
     async def decide(self, space_id: str, actor: Actor, approval_id: str,
-                     decision: Literal["approve", "reject"]) -> str:
+                     decision: Literal["approve", "reject"], acceptance: str | None = None) -> str:
+        if decision == "approve":
+            self._check_acceptance(space_id, approval_id, acceptance)
         try:
             view = await self._guardian.decide_approval(space_id, actor, approval_id, decision)
         except ApprovalExpired:

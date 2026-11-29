@@ -44,7 +44,7 @@ ENVF="$(mktemp)"  # no llamarla TMP: docker.exe la usa como directorio temporal;
 } > "$ENVF"
 # Mover dinero real (ADR-0002): flag, espacio, topes, llave y herramientas viven SOLO en el .env del servidor; se conservan
 # tal cual en cada despliegue (si no, un despliegue apagaria la funcion en silencio). Nada de esto se imprime.
-"${SSH[@]}" "grep -E '^(VAULT_|BELO_WRITE_|APOYO_BELO_MOVES_)' $DIR/.env 2>/dev/null || true" >> "$ENVF"
+"${SSH[@]}" "grep -E '^(VAULT_|BELO_WRITE_|APOYO_BELO_MOVES_|TWIN_ENABLED=|LOOPBACK_PASTE_|ORDERS_|BELO_CLIENT_)' $DIR/.env 2>/dev/null || true" >> "$ENVF"
 
 echo "==> Build local (imagenes elo-backend / elo-frontend)"
 COMPOSE_BAKE=false docker compose --env-file "$ENVF" build
